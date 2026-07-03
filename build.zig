@@ -205,6 +205,34 @@ pub fn build(b: *std.Build) !void {
     test_system.addTest("src/tests/test_wire_http1.zig", "wire_http1");
     test_system.addTest("src/tests/test_wire_ws.zig", "wire_ws");
 
+    // native pub/sub core: inline unit tests (PubSub.zig + glob.zig) plus
+    // the executor-driven unit/stress harness — no zap module, no network
+    {
+        const pubsub_module = b.createModule(.{
+            .root_source_file = b.path("src/core/PubSub.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const pubsub_inline_tests = b.addTest(.{
+            .name = "pubsub_inline_tests",
+            .root_module = pubsub_module,
+        });
+        const pubsub_test_step = b.step("test-pubsub", "Run native pub/sub core unit + stress tests");
+        test_system.addRunInstallToStep(pubsub_inline_tests, pubsub_test_step);
+
+        const pubsub_harness_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_pubsub.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        pubsub_harness_module.addImport("pubsub", pubsub_module);
+        const pubsub_harness_tests = b.addTest(.{
+            .name = "pubsub_tests",
+            .root_module = pubsub_harness_module,
+        });
+        test_system.addRunInstallToStep(pubsub_harness_tests, pubsub_test_step);
+    }
+
     // native HTTP/1 parser: unit + differential tests against the vendored C
     // parser (needs the test-only C reference wrapper; no zap module import,
     // no network — but chained like the rest so `zig build test` stays serial)

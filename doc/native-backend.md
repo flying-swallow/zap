@@ -51,7 +51,7 @@ is deleted.
 | S0 | wire characterization tests + bench baseline (Phase 0) | done (b1f2464) |
 | S1 | native Logging, drop fio_cli.c (Phase 1) | done (f43cb62) |
 | S2 | engine seam (`-Dzap-backend`, engine/, verbatim refactor) | done |
-| S3 | native pub/sub core (`src/core/PubSub.zig`, `glob.zig`) | todo |
+| S3 | native pub/sub core (`src/core/PubSub.zig`, `glob.zig`) | done |
 | S4 | native HTTP/1 parser + differential fuzz vs C (`src/http1/parser.zig`) | done |
 | S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | todo |
 | S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | todo |

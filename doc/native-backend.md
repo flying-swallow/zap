@@ -103,6 +103,20 @@ deletes `facil.io/`.
   and the fio path is pruned so the module still compiles. `test_wire_ws`
   therefore fails on native until S11; every other suite passes.
 
+### First A/B (S10, informational — the gate is at S13)
+
+Back-to-back on one machine (16 keep-alive conns, 8s, ReleaseFast, 4 threads):
+
+| scenario | native req/s | facilio req/s | native/facilio | p99 (native) |
+|---|---|---|---|---|
+| plaintext `/` | 514,946 | 272,446 | 1.89× | 32us |
+| static `/small.html` | 255,326 | 227,278 | 1.12× | 128us |
+
+Native RSS 25.7 MB, zero errors. Comfortably over the ≥85% gate on both; the
+static margin is thinner (facil.io's sendfile path is well-tuned). facil.io ran
+hotter here than the recorded `BASELINE.md` (shared-desktop variance) — the
+same-session back-to-back numbers are the meaningful comparison.
+
 Everything else — header lowercasing, repeated-header array stringification,
 param type-coercion/nesting/ordering quirks, cookie flag encoding and
 attribute order, `http_sendfile2` semantics (index.html, `.gz` sibling,

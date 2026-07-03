@@ -192,21 +192,21 @@ pub fn Create(
                         }
 
                         // now check parameters
-                        const params = method_info.@"fn".params;
-                        if (params.len != params_to_check.len) {
+                        const param_types = method_info.@"fn".param_types;
+                        if (param_types.len != params_to_check.len) {
                             @compileError(std.fmt.comptimePrint(
                                 "Expected method `{s}.{s}` to have {d} parameters, got {d}",
                                 .{
                                     @typeName(T),
                                     method,
                                     params_to_check.len,
-                                    params.len,
+                                    param_types.len,
                                 },
                             ));
                         }
 
                         inline for (params_to_check, 0..) |param_type_expected, i| {
-                            if (params[i].type.? != param_type_expected) {
+                            if (param_types[i].? != param_type_expected) {
                                 @compileError(std.fmt.comptimePrint(
                                     "Expected parameter {d} of method {s}.{s} to be {s}, got {s}",
                                     .{
@@ -214,7 +214,7 @@ pub fn Create(
                                         @typeName(T),
                                         method,
                                         @typeName(param_type_expected),
-                                        @typeName(params[i].type.?),
+                                        @typeName(param_types[i].?),
                                     },
                                 ));
                             }

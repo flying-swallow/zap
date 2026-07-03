@@ -9,9 +9,12 @@ const TestSystem = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     combine_test_step: *std.Build.Step,
+    // zap's network tests all bind ports and zap can't be started twice in one
+    // process; chain the run steps so `zig build test` executes them one at a time
+    prev_run_step: ?*std.Build.Step = null,
 
-    pub fn addTest(self: TestSystem, root_src: []const u8, test_name: []const u8) void {
-        const tests_module = self.b.addModule(test_name, .{
+    pub fn addTest(self: *TestSystem, root_src: []const u8, test_name: []const u8) void {
+        const tests_module = self.b.createModule(.{
             .root_source_file = self.b.path(root_src),
             .target = self.target,
             .optimize = self.optimize,
@@ -26,9 +29,13 @@ const TestSystem = struct {
         self.addRunInstallToStep(tests, step);
     }
 
-    fn addRunInstallToStep(self: TestSystem, tests: *std.Build.Step.Compile, step: *std.Build.Step) void {
+    fn addRunInstallToStep(self: *TestSystem, tests: *std.Build.Step.Compile, step: *std.Build.Step) void {
         const run_tests = self.b.addRunArtifact(tests);
         const install_tests = self.b.addInstallArtifact(tests, .{});
+        if (self.prev_run_step) |prev| {
+            run_tests.step.dependOn(prev);
+        }
+        self.prev_run_step = &run_tests.step;
         step.dependOn(&run_tests.step);
         step.dependOn(&install_tests.step);
 
@@ -127,7 +134,7 @@ pub fn build(b: *std.Build) !void {
         const example_run_step = b.step(ex_run_stepname, ex_run_stepdesc);
         const example_step = b.step(ex_name, ex_build_desc);
 
-        const exe_mod = b.addModule(ex_name, .{
+        const exe_mod = b.createModule(.{
             .root_source_file = b.path(ex_src),
             .target = target,
             .optimize = optimize,
@@ -169,7 +176,7 @@ pub fn build(b: *std.Build) !void {
     //       we can call it again when needed.
 
     const test_step = b.step("test", "Run unit tests");
-    const test_system = TestSystem{ .b = b, .zap_module = zap_module, .target = target, .optimize = optimize, .combine_test_step = test_step };
+    var test_system = TestSystem{ .b = b, .zap_module = zap_module, .target = target, .optimize = optimize, .combine_test_step = test_step };
     // authentication tests
     test_system.addTest("src/tests/test_auth.zig", "auth");
     // mustache tests
@@ -187,7 +194,7 @@ pub fn build(b: *std.Build) !void {
 
     //
     // docserver
-    const docserver_mod = b.addModule("docserver", .{
+    const docserver_mod = b.createModule(.{
         .root_source_file = b.path("./tools/docserver.zig"),
         .target = target,
         .optimize = optimize,
@@ -214,7 +221,7 @@ pub fn build(b: *std.Build) !void {
     //
     // announceybot
     //
-    const announceybot_mod = b.addModule("announceybot", .{
+    const announceybot_mod = b.createModule(.{
         .root_source_file = b.path("./tools/announceybot.zig"),
         .target = target,
         .optimize = optimize,

@@ -180,11 +180,11 @@ fn fiobjectify(
             return fio.fiobj_num_new_bignum(@intFromEnum(value));
         },
         .@"union" => {
-            const info = @typeInfo(T).Union;
+            const info = @typeInfo(T).@"union";
             if (info.tag_type) |UnionTagType| {
-                inline for (info.fields) |u_field| {
-                    if (value == @field(UnionTagType, u_field.name)) {
-                        return fiobjectify(@field(value, u_field.name));
+                inline for (info.field_names) |u_field_name| {
+                    if (value == @field(UnionTagType, u_field_name)) {
+                        return fiobjectify(@field(value, u_field_name));
                     }
                 }
             } else {
@@ -194,12 +194,12 @@ fn fiobjectify(
         .@"struct" => |S| {
             // create a new fio hashmap
             const m = fio.fiobj_hash_new();
-            inline for (S.fields) |Field| {
+            inline for (S.field_names, S.field_types) |field_name, FieldType| {
                 // don't include void fields
-                if (Field.type == void) continue;
+                if (FieldType == void) continue;
 
-                const fname = fio.fiobj_str_new(util.toCharPtr(Field.name), Field.name.len);
-                const v = @field(value, Field.name);
+                const fname = fio.fiobj_str_new(util.toCharPtr(field_name), field_name.len);
+                const v = @field(value, field_name);
                 const fvalue = fiobjectify(v);
                 _ = fio.fiobj_hash_set(m, fname, fvalue);
                 fio.fiobj_free_wrapped(fname);

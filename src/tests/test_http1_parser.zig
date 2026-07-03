@@ -12,7 +12,7 @@
 //!   - negative chunk sizes → native rejects (C pointer-underflows, UB)
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const http1 = @import("http1_parser");
+const http1 = @import("native").http1.parser;
 
 // C reference wrapper (see src/tests/c/http1_ref.c)
 extern fn zap_ref_set_sink(buf: [*]u8, capa: usize) void;

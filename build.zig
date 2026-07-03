@@ -205,50 +205,46 @@ pub fn build(b: *std.Build) !void {
     test_system.addTest("src/tests/test_wire_http1.zig", "wire_http1");
     test_system.addTest("src/tests/test_wire_ws.zig", "wire_ws");
 
-    // native pub/sub core: inline unit tests (PubSub.zig + glob.zig) plus
-    // the executor-driven unit/stress harness — no zap module, no network
+    // the native engine internals (src/native.zig umbrella: core/* + http1/*)
+    // — unit tested without the zap module or the network
     {
-        const pubsub_module = b.createModule(.{
-            .root_source_file = b.path("src/core/PubSub.zig"),
+        const native_module = b.createModule(.{
+            .root_source_file = b.path("src/native.zig"),
             .target = target,
             .optimize = optimize,
         });
-        const pubsub_inline_tests = b.addTest(.{
-            .name = "pubsub_inline_tests",
-            .root_module = pubsub_module,
-        });
-        const pubsub_test_step = b.step("test-pubsub", "Run native pub/sub core unit + stress tests");
-        test_system.addRunInstallToStep(pubsub_inline_tests, pubsub_test_step);
 
+        // inline tests of all native submodules
+        const native_inline_tests = b.addTest(.{
+            .name = "native_inline_tests",
+            .root_module = native_module,
+        });
+        const native_units_step = b.step("test-native-units", "Run the native engine's inline unit tests");
+        test_system.addRunInstallToStep(native_inline_tests, native_units_step);
+
+        // pub/sub: executor-driven unit + threaded stress harness
         const pubsub_harness_module = b.createModule(.{
             .root_source_file = b.path("src/tests/test_pubsub.zig"),
             .target = target,
             .optimize = optimize,
         });
-        pubsub_harness_module.addImport("pubsub", pubsub_module);
+        pubsub_harness_module.addImport("native", native_module);
         const pubsub_harness_tests = b.addTest(.{
             .name = "pubsub_tests",
             .root_module = pubsub_harness_module,
         });
+        const pubsub_test_step = b.step("test-pubsub", "Run native pub/sub core unit + stress tests");
         test_system.addRunInstallToStep(pubsub_harness_tests, pubsub_test_step);
-    }
 
-    // native HTTP/1 parser: unit + differential tests against the vendored C
-    // parser (needs the test-only C reference wrapper; no zap module import,
-    // no network — but chained like the rest so `zig build test` stays serial)
-    {
-        const http1_parser_module = b.createModule(.{
-            .root_source_file = b.path("src/http1/parser.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
+        // HTTP/1 parser: unit + differential tests against the vendored C
+        // parser (needs the test-only C reference wrapper)
         const parser_tests_module = b.createModule(.{
             .root_source_file = b.path("src/tests/test_http1_parser.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         });
-        parser_tests_module.addImport("http1_parser", http1_parser_module);
+        parser_tests_module.addImport("native", native_module);
         parser_tests_module.addCSourceFile(.{
             .file = b.path("src/tests/c/http1_ref.c"),
             // no UBSan (facil.io C is not UB-clean) and no sancov: in
@@ -264,6 +260,20 @@ pub fn build(b: *std.Build) !void {
         });
         const parser_test_step = b.step("test-http1-parser", "Run native http1 parser unit + differential tests");
         test_system.addRunInstallToStep(parser_tests, parser_test_step);
+
+        // request data model + response serializer units
+        const data_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_http1_data.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        data_tests_module.addImport("native", native_module);
+        const data_tests = b.addTest(.{
+            .name = "http1_data_tests",
+            .root_module = data_tests_module,
+        });
+        const data_test_step = b.step("test-http1-data", "Run native http1 request-data/response unit tests");
+        test_system.addRunInstallToStep(data_tests, data_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

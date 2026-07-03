@@ -53,7 +53,7 @@ is deleted.
 | S2 | engine seam (`-Dzap-backend`, engine/, verbatim refactor) | done |
 | S3 | native pub/sub core (`src/core/PubSub.zig`, `glob.zig`) | done |
 | S4 | native HTTP/1 parser + differential fuzz vs C (`src/http1/parser.zig`) | done |
-| S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | todo |
+| S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | done |
 | S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | todo |
 | S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | todo |
 | S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | todo |

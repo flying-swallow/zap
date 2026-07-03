@@ -3,7 +3,7 @@
 //! executor is a test-local task queue / thread pool.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const PubSub = @import("pubsub");
+const PubSub = @import("native").PubSub;
 const glob = PubSub.glob;
 const sync = PubSub.sync;
 

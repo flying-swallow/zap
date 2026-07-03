@@ -2,9 +2,13 @@ const std = @import("std");
 const zap = @import("zap.zig");
 const fio = @import("fio.zig");
 const util = @import("util.zig");
+const engine = @import("engine.zig");
+const types = @import("engine/types.zig");
+const native_ws = @import("ws/connection.zig");
 
 /// The Handle type used for WebSocket connections. Do not mess with this.
-pub const WsHandle = ?*fio.ws_s;
+/// facilio: `?*fio.ws_s`; native: `?*ws.connection.WsConn`.
+pub const WsHandle = if (engine.kind == .facilio) ?*fio.ws_s else ?*native_ws.WsConn;
 
 /// WebSocket Handler. Pass in a Context type and it will give you a struct that
 /// contains all the types and functions you need. See the websocket example
@@ -49,17 +53,28 @@ pub fn Handler(comptime ContextType: type) type {
         };
 
         /// This function will end the HTTP stage of the connection and attempt to "upgrade" to a WebSockets connection.
-        pub fn upgrade(h: [*c]fio.http_s, settings: *WebSocketSettings) WebSocketError!void {
-            const fio_settings: fio.websocket_settings_s = .{
-                .on_message = internal_on_message,
-                .on_open = internal_on_open,
-                .on_ready = internal_on_ready,
-                .on_shutdown = internal_on_shutdown,
-                .on_close = internal_on_close,
-                .udata = settings,
-            };
-            if (fio.http_upgrade2ws(h, fio_settings) != 0) {
-                return error.UpgradeError;
+        pub fn upgrade(h: engine.RequestHandle, settings: *WebSocketSettings) WebSocketError!void {
+            if (engine.kind == .native) {
+                engine.impl.wsUpgrade(h, .{
+                    .on_message = native_on_message,
+                    .on_open = native_on_open,
+                    .on_ready = native_on_ready,
+                    .on_shutdown = native_on_shutdown,
+                    .on_close = native_on_close,
+                    .udata = settings,
+                }) catch return error.UpgradeError;
+            } else {
+                const fio_settings: fio.websocket_settings_s = .{
+                    .on_message = internal_on_message,
+                    .on_open = internal_on_open,
+                    .on_ready = internal_on_ready,
+                    .on_shutdown = internal_on_shutdown,
+                    .on_close = internal_on_close,
+                    .udata = settings,
+                };
+                if (fio.http_upgrade2ws(h, fio_settings) != 0) {
+                    return error.UpgradeError;
+                }
             }
         }
 
@@ -119,6 +134,50 @@ pub fn Handler(comptime ContextType: type) type {
             }
         }
 
+        // -- native-backend trampolines (type-erased udata -> typed context) --
+        // Only referenced on the native backend (the fio path above uses the
+        // callconv(.c) trampolines); pruned on facilio.
+        fn native_on_message(udata: ?*anyopaque, handle: *native_ws.WsConn, message: []const u8, is_text: bool) void {
+            const settings: *WebSocketSettings = @ptrCast(@alignCast(udata.?));
+            if (settings.on_message) |on_message| {
+                on_message(settings.context, handle, message, is_text) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Handler on_message", err);
+                };
+            }
+        }
+        fn native_on_open(udata: ?*anyopaque, handle: *native_ws.WsConn) void {
+            const settings: *WebSocketSettings = @ptrCast(@alignCast(udata.?));
+            if (settings.on_open) |on_open| {
+                on_open(settings.context, handle) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Handler on_open", err);
+                };
+            }
+        }
+        fn native_on_ready(udata: ?*anyopaque, handle: *native_ws.WsConn) void {
+            const settings: *WebSocketSettings = @ptrCast(@alignCast(udata.?));
+            if (settings.on_ready) |on_ready| {
+                on_ready(settings.context, handle) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Handler on_ready", err);
+                };
+            }
+        }
+        fn native_on_shutdown(udata: ?*anyopaque, handle: *native_ws.WsConn) void {
+            const settings: *WebSocketSettings = @ptrCast(@alignCast(udata.?));
+            if (settings.on_shutdown) |on_shutdown| {
+                on_shutdown(settings.context, handle) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Handler on_shutdown", err);
+                };
+            }
+        }
+        fn native_on_close(udata: ?*anyopaque, uuid: isize) void {
+            const settings: *WebSocketSettings = @ptrCast(@alignCast(udata.?));
+            if (settings.on_close) |on_close| {
+                on_close(settings.context, uuid) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Handler on_close", err);
+                };
+            }
+        }
+
         pub const WebSocketError = error{
             WriteError,
             UpgradeError,
@@ -127,12 +186,16 @@ pub fn Handler(comptime ContextType: type) type {
 
         /// Write to the websocket identified by the handle.
         pub inline fn write(handle: WsHandle, message: []const u8, is_text: bool) WebSocketError!void {
-            if (fio.websocket_write(
-                handle,
-                util.str2fio(message),
-                if (is_text) 1 else 0,
-            ) != 0) {
-                return error.WriteError;
+            if (engine.kind == .native) {
+                engine.impl.wsWrite(handle, message, is_text) catch return error.WriteError;
+            } else {
+                if (fio.websocket_write(
+                    handle,
+                    util.str2fio(message),
+                    if (is_text) 1 else 0,
+                ) != 0) {
+                    return error.WriteError;
+                }
             }
         }
 
@@ -145,7 +208,7 @@ pub fn Handler(comptime ContextType: type) type {
 
         /// Close the websocket connection.
         pub inline fn close(handle: WsHandle) void {
-            fio.websocket_close(handle);
+            if (engine.kind == .native) engine.impl.wsClose(handle) else fio.websocket_close(handle);
         }
 
         /// Settings for publishing a message in a channel.
@@ -157,11 +220,15 @@ pub fn Handler(comptime ContextType: type) type {
 
         /// Publish a message in a channel.
         pub inline fn publish(args: PublishArgs) void {
-            fio.fio_publish(.{
-                .channel = util.str2fio(args.channel),
-                .message = util.str2fio(args.message),
-                .is_json = if (args.is_json) 1 else 0,
-            });
+            if (engine.kind == .native) {
+                engine.impl.wsPublish(args.channel, args.message, args.is_json);
+            } else {
+                fio.fio_publish(.{
+                    .channel = util.str2fio(args.channel),
+                    .message = util.str2fio(args.message),
+                    .is_json = if (args.is_json) 1 else 0,
+                });
+            }
         }
 
         /// Type for callback on subscription message.
@@ -179,7 +246,7 @@ pub fn Handler(comptime ContextType: type) type {
             /// on unsubscribe callback
             on_unsubscribe: ?SubscriptionOnUnsubscribeFn = null,
             /// this is not wrapped nicely yet
-            match: fio.fio_match_fn = null,
+            match: types.MatchFn = null,
             /// When using direct message forwarding (no on_message callback), this indicates if
             /// messages should be sent to the client as binary blobs, which is the safest approach.
             /// By default, facil.io will test for UTF-8 data validity and send the data as text if
@@ -202,12 +269,26 @@ pub fn Handler(comptime ContextType: type) type {
         /// we need it to look up the ziggified callbacks.
         pub inline fn subscribe(handle: WsHandle, args: *SubscribeArgs) WebSocketError!usize {
             if (handle == null) return error.SubscribeError;
+            if (engine.kind == .native) {
+                return engine.impl.wsSubscribe(handle, .{
+                    .channel = args.channel,
+                    .match = @ptrCast(args.match),
+                    .on_message = if (args.on_message) |_| native_sub_on_message else null,
+                    .on_unsubscribe = if (args.on_unsubscribe) |_| native_sub_on_unsubscribe else null,
+                    .force_text = args.force_text,
+                    .force_binary = args.force_binary,
+                    .udata = args,
+                }) catch return error.SubscribeError;
+            }
             const fio_args: fio.websocket_subscribe_s_zigcompat = .{
                 .ws = handle.?,
                 .channel = util.str2fio(args.channel),
                 .on_message = if (args.on_message) |_| internal_subscription_on_message else null,
                 .on_unsubscribe = if (args.on_unsubscribe) |_| internal_subscription_on_unsubscribe else null,
-                .match = args.match,
+                // native StrInfo is a distinct (layout-identical) type, so the
+                // callconv(.c) fn-pointer needs a reinterpret there; on facilio
+                // the types are identical and it passes straight through.
+                .match = if (engine.kind == .native) @ptrCast(args.match) else args.match,
                 .force_binary = if (args.force_binary) 1 else 0,
                 .force_text = if (args.force_text) 1 else 0,
                 .udata = args,
@@ -237,6 +318,24 @@ pub fn Handler(comptime ContextType: type) type {
                         zap.Logging.on_uncaught_error("WebSocket Subscription on_unsubscribe", err);
                     };
                 }
+            }
+        }
+
+        // native-backend subscription trampolines (pruned on facilio)
+        fn native_sub_on_message(udata: ?*anyopaque, handle: *native_ws.WsConn, channel: []const u8, message: []const u8) void {
+            const args: *SubscribeArgs = @ptrCast(@alignCast(udata.?));
+            if (args.on_message) |on_message| {
+                on_message(args.context, handle, channel, message) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Subscription on_message", err);
+                };
+            }
+        }
+        fn native_sub_on_unsubscribe(udata: ?*anyopaque) void {
+            const args: *SubscribeArgs = @ptrCast(@alignCast(udata.?));
+            if (args.on_unsubscribe) |on_unsubscribe| {
+                on_unsubscribe(args.context) catch |err| {
+                    zap.Logging.on_uncaught_error("WebSocket Subscription on_unsubscribe", err);
+                };
             }
         }
     };

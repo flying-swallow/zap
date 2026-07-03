@@ -274,6 +274,20 @@ pub fn build(b: *std.Build) !void {
         });
         const data_test_step = b.step("test-http1-data", "Run native http1 request-data/response unit tests");
         test_system.addRunInstallToStep(data_tests, data_test_step);
+
+        // body/query/cookie parser units
+        const body_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_http1_body.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        body_tests_module.addImport("native", native_module);
+        const body_tests = b.addTest(.{
+            .name = "http1_body_tests",
+            .root_module = body_tests_module,
+        });
+        const body_test_step = b.step("test-http1-body", "Run native http1 body/query/cookie parser unit tests");
+        test_system.addRunInstallToStep(body_tests, body_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

@@ -128,12 +128,33 @@ pub const Value = union(enum) {
 };
 
 /// insertion-ordered map (fiobj hashes iterate in insertion order — pinned
-/// by test_http_params)
+/// by test_http_params). Owns its keys (duped on first insert) and values.
 pub const ValueMap = struct {
     map: std.StringArrayHashMapUnmanaged(Value) = .empty,
 
+    /// insert or replace; the old value (if any) is freed
     pub fn put(m: *ValueMap, a: Allocator, key: []const u8, value: Value) !void {
-        try m.map.put(a, key, value);
+        const gop = try m.map.getOrPut(a, key);
+        if (gop.found_existing) {
+            gop.value_ptr.deinit(a);
+        } else {
+            gop.key_ptr.* = try a.dupe(u8, key);
+        }
+        gop.value_ptr.* = value;
+    }
+
+    /// insert or swap: returns the previous value (caller owns it) instead
+    /// of freeing — fiobj_hash_replace semantics for http_add2hash
+    pub fn fetchPut(m: *ValueMap, a: Allocator, key: []const u8, value: Value) !?Value {
+        const gop = try m.map.getOrPut(a, key);
+        var old: ?Value = null;
+        if (gop.found_existing) {
+            old = gop.value_ptr.*;
+        } else {
+            gop.key_ptr.* = try a.dupe(u8, key);
+        }
+        gop.value_ptr.* = value;
+        return old;
     }
 
     pub fn get(m: *const ValueMap, key: []const u8) ?Value {
@@ -149,6 +170,7 @@ pub const ValueMap = struct {
     }
 
     pub fn deinit(m: *ValueMap, a: Allocator) void {
+        for (m.map.keys()) |k| a.free(k);
         for (m.map.values()) |*v| v.deinit(a);
         m.map.deinit(a);
     }

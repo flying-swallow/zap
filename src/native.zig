@@ -17,4 +17,5 @@ test {
     _ = http1.parser;
     _ = http1.request_data;
     _ = http1.response;
+    _ = http1.body_parser;
 }

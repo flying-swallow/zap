@@ -204,6 +204,39 @@ pub fn build(b: *std.Build) !void {
     // native-backend migration (see doc/native-backend.md)
     test_system.addTest("src/tests/test_wire_http1.zig", "wire_http1");
     test_system.addTest("src/tests/test_wire_ws.zig", "wire_ws");
+
+    // native HTTP/1 parser: unit + differential tests against the vendored C
+    // parser (needs the test-only C reference wrapper; no zap module import,
+    // no network — but chained like the rest so `zig build test` stays serial)
+    {
+        const http1_parser_module = b.createModule(.{
+            .root_source_file = b.path("src/http1/parser.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const parser_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_http1_parser.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        parser_tests_module.addImport("http1_parser", http1_parser_module);
+        parser_tests_module.addCSourceFile(.{
+            .file = b.path("src/tests/c/http1_ref.c"),
+            // no UBSan (facil.io C is not UB-clean) and no sancov: in
+            // `--fuzz` builds the C object would otherwise reference
+            // __sanitizer_cov_* symbols the Zig fuzzer runtime doesn't
+            // provide for C code
+            .flags = &.{ "-fno-sanitize=undefined", "-fno-sanitize-coverage=trace-pc-guard,trace-cmp,inline-8bit-counters,pc-table" },
+        });
+        parser_tests_module.addIncludePath(b.path("facil.io/lib/facil/http/parsers"));
+        const parser_tests = b.addTest(.{
+            .name = "http1_parser_tests",
+            .root_module = parser_tests_module,
+        });
+        const parser_test_step = b.step("test-http1-parser", "Run native http1 parser unit + differential tests");
+        test_system.addRunInstallToStep(parser_tests, parser_test_step);
+    }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.
     //       So, for now, we just force the exe to be built, so in order that

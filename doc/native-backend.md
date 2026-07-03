@@ -62,11 +62,29 @@ is deleted.
 | S11 | native websockets (`src/ws/`) | done |
 | S12 | native TLS via OpenSSL wrapper (`src/tls/`) | done |
 | S13 | flip default backend to native (bench gate) | done |
-| S14 | excision: delete `facil.io/`, `src/fio.zig`; wire native mustache first | todo |
+| S14 | excision: delete `facil.io/`, `src/fio.zig`; wire native mustache first | deferred |
 
-The native mustache engine (`src/mustache/engine.zig`) is authored but
-deliberately unwired; it must replace the C `fiobj_mustache` path before S14
-deletes `facil.io/`.
+**S14 is deferred to a future iteration.** As of S13 the native backend is the
+default and facil.io is demoted to a still-linked dependency (selectable via
+`-Dzap-backend=facilio`, and providing `fiobj_mustache` for the mustache
+facility). Deleting `facil.io/` requires wiring a pure-Zig mustache first, and
+the authored engine (`src/mustache/engine.zig`, untracked) is not yet usable:
+
+- Its `readFileAlloc` drove `std.Io.Threaded` synchronously with no pumped event
+  loop, so `fromFile` hung indefinitely (a working-tree patch switches it to the
+  `src/core/os.zig` blocking primitives, but the file stays unwired).
+- The render half has a **comptime code explosion**: context is threaded as a
+  growing heterogeneous tuple (`stack ++ .{item}`) and `sectionOnValue` /
+  `interpOnValue` eagerly instantiate `renderNodes(stack ++ field_type,
+  depth+1)` for *every field of every context struct* up to `MAX_RENDER_DEPTH` —
+  `Fields^depth` specializations. At depth 16 the example template compiled into
+  a ~7.8 GB binary (minutes); at depth 3 it is 0.3 s / 13.6 MB. The fix is to
+  render against a runtime value tree built once by bounded comptime reflection
+  (the shape the old `fiobjectify` → FIOBJ → render path used), not to grow a
+  comptime tuple per nesting level.
+
+Until then `src/mustache.zig` keeps the C `fiobj_mustache` path and `facil.io/`
+stays in the tree.
 
 ## Documented behavior deviations (native vs C)
 

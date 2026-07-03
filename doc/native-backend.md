@@ -55,7 +55,7 @@ is deleted.
 | S4 | native HTTP/1 parser + differential fuzz vs C (`src/http1/parser.zig`) | done |
 | S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | done |
 | S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | done |
-| S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | todo |
+| S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | done |
 | S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | todo |
 | S9 | engine + listener + pub/sub binding (`src/core/{Engine,Listener}.zig`) | todo |
 | S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | todo |
@@ -73,6 +73,12 @@ deletes `facil.io/`.
 - Requests bearing both `Transfer-Encoding` and `Content-Length` are rejected
   with 400 (facil.io silently prefers Content-Length — a request-smuggling
   hazard).
+- Negative chunk sizes are rejected (fio pointer-underflows, UB).
+- Suffix ranges (`bytes=-N`) serve the last N bytes per RFC 7233 (fio
+  computes an offset past EOF and serves garbage); `end < start` ranges
+  serve the whole file (fio computes a negative length).
+- `getHeader` on a repeated request header returns the first value (fio
+  stringifies the FIOBJ array into "unknown_type").
 - `ws_max_msg_size` from `HttpListenerSettings` is honored (the facilio
   backend hardcodes 0 → 256KiB default).
 - No fork workers (see Scope above).

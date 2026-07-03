@@ -110,6 +110,55 @@ pub fn pwrite(fd: fd_t, buf: []const u8, offset: u64) Error!usize {
     }
 }
 
+pub const Stat = struct {
+    size: u64,
+    mtime_sec: i64,
+    is_file: bool,
+};
+
+/// follows symlinks (like C's stat); is_file covers regular files
+pub fn stat(path: [*:0]const u8) Error!Stat {
+    if (is_linux) {
+        var stx: linux.Statx = undefined;
+        _ = try linuxRet(linux.statx(
+            linux.AT.FDCWD,
+            path,
+            0, // follow symlinks
+            .{ .TYPE = true, .SIZE = true, .MTIME = true },
+            &stx,
+        ));
+        return .{
+            .size = stx.size,
+            .mtime_sec = stx.mtime.sec,
+            .is_file = linux.S.ISREG(stx.mode) or linux.S.ISLNK(stx.mode),
+        };
+    } else {
+        var st: c.Stat = undefined;
+        _ = try cRet(c.fstatat(c.AT.FDCWD, path, &st, 0));
+        return .{
+            .size = @intCast(@max(st.size, 0)),
+            .mtime_sec = st.mtime().sec,
+            .is_file = c.S.ISREG(st.mode) or c.S.ISLNK(st.mode),
+        };
+    }
+}
+
+pub fn mkdir(path: [*:0]const u8, mode: u32) Error!void {
+    if (is_linux) {
+        _ = try linuxRet(linux.mkdirat(linux.AT.FDCWD, path, mode));
+    } else {
+        _ = try cRet(c.mkdir(path, @intCast(mode)));
+    }
+}
+
+pub fn rmdir(path: [*:0]const u8) Error!void {
+    if (is_linux) {
+        _ = try linuxRet(linux.unlinkat(linux.AT.FDCWD, path, linux.AT.REMOVEDIR));
+    } else {
+        _ = try cRet(c.rmdir(path));
+    }
+}
+
 pub fn read(fd: fd_t, buf: []u8) Error!usize {
     if (is_linux) {
         return try linuxRet(linux.read(fd, buf.ptr, buf.len));

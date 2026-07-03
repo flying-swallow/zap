@@ -288,6 +288,20 @@ pub fn build(b: *std.Build) !void {
         });
         const body_test_step = b.step("test-http1-body", "Run native http1 body/query/cookie parser unit tests");
         test_system.addRunInstallToStep(body_tests, body_test_step);
+
+        // static file serving + mime registry units
+        const static_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_http1_static.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        static_tests_module.addImport("native", native_module);
+        const static_tests = b.addTest(.{
+            .name = "http1_static_tests",
+            .root_module = static_tests_module,
+        });
+        const static_test_step = b.step("test-http1-static", "Run native static-file/mime unit tests");
+        test_system.addRunInstallToStep(static_tests, static_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

@@ -78,10 +78,11 @@ fn decodeUrlOrEmpty(a: Allocator, s: []const u8) Allocator.Error![]u8 {
 // ---------------------------------------------------------------------------
 
 /// fio_atol port: optional whitespace + one sign, then 0b/b binary,
-/// 0x/x hex, leading-0 octal, else base 10. Returns null when the number
-/// doesn't consume the whole slice ("full parse" — the only use here).
-fn atolFull(s: []const u8) ?i64 {
-    var i: usize = 0;
+/// 0x/x hex, leading-0 octal, else base 10. Streaming: advances `pos`
+/// past the consumed characters (fio_atol's `char **pstr` contract).
+/// Returns null when no digits could be consumed at all.
+pub fn fioAtol(s: []const u8, pos: *usize) ?i64 {
+    var i = pos.*;
     var invert = false;
     while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
     if (i < s.len and s[i] == '-') {
@@ -93,20 +94,18 @@ fn atolFull(s: []const u8) ?i64 {
     if (i >= s.len) return null;
     var result: u64 = 0;
     var overflow_clamp = false;
+    var overflowed = false;
 
     if (s[i] == 'b' or s[i] == 'B' or
         (s[i] == '0' and i + 1 < s.len and (s[i + 1] == 'b' or s[i + 1] == 'B')))
     {
-        // base 2
+        // base 2 (no overflow protection: sign may be embedded)
         if (s[i] == '0') i += 1;
         i += 1;
         while (i < s.len and s[i] == '0') i += 1;
-        const digits_start = i;
         while (i < s.len and (s[i] == '0' or s[i] == '1')) : (i += 1) {
             result = (result << 1) | (s[i] - '0');
         }
-        // C consumes nothing more; sign may be embedded, no clamping
-        _ = digits_start;
     } else if (s[i] == 'x' or s[i] == 'X' or
         (s[i] == '0' and i + 1 < s.len and (s[i + 1] == 'x' or s[i + 1] == 'X')))
     {
@@ -116,7 +115,10 @@ fn atolFull(s: []const u8) ?i64 {
         while (i < s.len and s[i] == '0') i += 1;
         var digits: usize = 0;
         while (i < s.len and hexVal(s[i]) != null) : (i += 1) {
-            if (digits >= 16) return 0; // "too large for a number" -> 0
+            if (digits >= 16) {
+                overflowed = true; // C: "too large" -> value 0, digit unconsumed
+                break;
+            }
             result = (result << 4) | hexVal(s[i]).?;
             digits += 1;
         }
@@ -124,7 +126,10 @@ fn atolFull(s: []const u8) ?i64 {
         while (i < s.len and s[i] == '0') i += 1;
         // base 8
         while (i < s.len and s[i] >= '0' and s[i] <= '7') : (i += 1) {
-            if (result > (std.math.maxInt(u64) - 7) / 8) return 0;
+            if (result > (std.math.maxInt(u64) - 7) / 8) {
+                overflowed = true;
+                break;
+            }
             result = result * 8 + (s[i] - '0');
         }
         overflow_clamp = true;
@@ -132,17 +137,30 @@ fn atolFull(s: []const u8) ?i64 {
         // base 10
         const start = i;
         while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) {
-            if (result > (std.math.maxInt(u64) - 9) / 10) return 0;
+            if (result > (std.math.maxInt(u64) - 9) / 10) {
+                overflowed = true;
+                break;
+            }
             result = result * 10 + (s[i] - '0');
         }
         if (i == start) return null; // no digits at all
         overflow_clamp = true;
     }
-    if (i != s.len) return null; // full-parse requirement
+    pos.* = i;
+    if (overflowed) return 0; // pos stops at a digit -> full-parse fails (C parity)
     if (overflow_clamp and result & (@as(u64, 1) << 63) != 0)
         result = std.math.maxInt(i64);
     if (invert) result = 0 -% result;
     return @bitCast(result);
+}
+
+/// full-slice variant: null unless the number consumes the whole slice
+/// (the http_str2fiobj `end == s + len` test)
+fn atolFull(s: []const u8) ?i64 {
+    var pos: usize = 0;
+    const v = fioAtol(s, &pos) orelse return null;
+    if (pos != s.len) return null;
+    return v;
 }
 
 /// http_str2fiobj port: coercion on the RAW text, decode only for strings

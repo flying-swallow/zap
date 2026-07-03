@@ -18,4 +18,6 @@ test {
     _ = http1.request_data;
     _ = http1.response;
     _ = http1.body_parser;
+    _ = http1.static;
+    _ = http1.mime;
 }

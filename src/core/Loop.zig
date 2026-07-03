@@ -208,48 +208,89 @@ pub fn stop(self: *Loop) void {
     self.poller.wake();
 }
 
+/// one poll/dispatch/inject/sweep/reap cycle
+fn tick(self: *Loop, events: []Poller.Event, timeout_ms: i32) void {
+    const n = self.poller.wait(events, timeout_ms);
+    self.now_sec = os.nowSeconds();
+
+    for (events[0..n]) |ev| {
+        if (ev.is_wakeup) continue; // injected tasks drained below
+        const h = Handle.fromTag(ev.tag);
+        if (h.gen == listener_gen) {
+            self.dispatchAccept(@intCast(h.fd));
+            continue;
+        }
+        const conn = self.resolve(h) orelse continue;
+        if (conn.closed) continue;
+        if (ev.writable) {
+            conn.flush();
+        }
+        if (!conn.closed and ev.readable) {
+            conn.touch(self.now_sec);
+            conn.protocol.on_data(conn);
+        }
+        if (!conn.closed and ev.hangup) {
+            conn.closed = true;
+        }
+        if (conn.closed) self.enqueueReap(conn);
+    }
+
+    self.drainInjected();
+
+    // 1Hz timeout sweep (fio parity)
+    if (self.now_sec != self.last_sweep) {
+        self.last_sweep = self.now_sec;
+        self.sweepTimeouts();
+    }
+
+    self.processReapList();
+}
+
 /// runs until stop(); dispatches events, injected tasks, timeouts, reaping
 pub fn run(self: *Loop) void {
     self.running.store(true, .release);
     var events: [64]Poller.Event = undefined;
     while (self.running.load(.acquire)) {
-        const n = self.poller.wait(&events, 1000);
-        self.now_sec = os.nowSeconds();
-
-        for (events[0..n]) |ev| {
-            if (ev.is_wakeup) continue; // injected tasks drained below
-            const h = Handle.fromTag(ev.tag);
-            if (h.gen == listener_gen) {
-                self.dispatchAccept(@intCast(h.fd));
-                continue;
-            }
-            const conn = self.resolve(h) orelse continue;
-            if (conn.closed) continue;
-            if (ev.writable) {
-                conn.flush();
-            }
-            if (!conn.closed and ev.readable) {
-                conn.touch(self.now_sec);
-                conn.protocol.on_data(conn);
-            }
-            if (!conn.closed and ev.hangup) {
-                conn.closed = true;
-            }
-            if (conn.closed) self.enqueueReap(conn);
-        }
-
-        self.drainInjected();
-
-        // 1Hz timeout sweep (fio parity)
-        if (self.now_sec != self.last_sweep) {
-            self.last_sweep = self.now_sec;
-            self.sweepTimeouts();
-        }
-
-        self.processReapList();
+        self.tick(&events, 1000);
     }
     // drain any last injected work before exiting so no tasks leak
     self.drainInjected();
+    self.processReapList();
+}
+
+/// graceful shutdown pump: asks every connection to close (flushing
+/// pending writes; protocols may force-close via on_shutdown) and keeps
+/// dispatching until the table empties or the deadline passes, then
+/// force-closes the rest. Called after run() has exited.
+pub fn drainUntil(self: *Loop, deadline_sec: u64) void {
+    const CloseAll = struct {
+        fn f(loop: *Loop, h: Handle, ptr: *anyopaque) void {
+            _ = h;
+            const conn: *Conn = @ptrCast(@alignCast(ptr));
+            if (conn.closed) return;
+            var force = false;
+            if (conn.protocol.on_shutdown) |on_shutdown| force = on_shutdown(conn);
+            if (force) conn.forceClose() else conn.close();
+            if (conn.closed) loop.enqueueReap(conn);
+        }
+    };
+    self.table.iterate(self, CloseAll.f);
+    self.processReapList();
+
+    var events: [64]Poller.Event = undefined;
+    while (self.table.count > 0 and os.nowSeconds() <= deadline_sec) {
+        self.tick(&events, 100);
+    }
+    // grace expired: force-close whatever is left
+    const ForceAll = struct {
+        fn f(loop: *Loop, h: Handle, ptr: *anyopaque) void {
+            _ = h;
+            const conn: *Conn = @ptrCast(@alignCast(ptr));
+            conn.forceClose();
+            loop.enqueueReap(conn);
+        }
+    };
+    self.table.iterate(self, ForceAll.f);
     self.processReapList();
 }
 

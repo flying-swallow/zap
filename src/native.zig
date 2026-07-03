@@ -10,6 +10,7 @@ pub const Poller = @import("core/Poller.zig");
 pub const ConnTable = @import("core/ConnTable.zig");
 pub const Conn = @import("core/Conn.zig");
 pub const Loop = @import("core/Loop.zig");
+pub const Engine = @import("core/Engine.zig");
 pub const http1 = @import("http1/http1.zig");
 
 test {
@@ -22,6 +23,7 @@ test {
     _ = ConnTable;
     _ = Conn;
     _ = Loop;
+    _ = Engine;
     _ = http1.parser;
     _ = http1.request_data;
     _ = http1.response;

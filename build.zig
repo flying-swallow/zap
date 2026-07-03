@@ -316,6 +316,20 @@ pub fn build(b: *std.Build) !void {
         });
         const core_test_step = b.step("test-core", "Run native reactor core tests");
         test_system.addRunInstallToStep(core_tests, core_test_step);
+
+        // engine: multi-loop lifecycle, signals, drain, pub/sub binding
+        const engine_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_engine.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        engine_tests_module.addImport("native", native_module);
+        const engine_tests = b.addTest(.{
+            .name = "engine_tests",
+            .root_module = engine_tests_module,
+        });
+        const engine_test_step = b.step("test-engine", "Run native engine tests");
+        test_system.addRunInstallToStep(engine_tests, engine_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

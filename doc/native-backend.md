@@ -57,7 +57,7 @@ is deleted.
 | S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | done |
 | S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | done |
 | S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | done |
-| S9 | engine + listener + pub/sub binding (`src/core/{Engine,Listener}.zig`) | todo |
+| S9 | engine + listener + pub/sub binding (`src/core/Engine.zig`) | done |
 | S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | todo |
 | S11 | native websockets (`src/ws/`) | todo |
 | S12 | native TLS via OpenSSL wrapper (`src/tls/`) | todo |

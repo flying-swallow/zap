@@ -42,7 +42,6 @@ pub fn build_facilio(
     mod.addIncludePath(b.path(subdir ++ "/."));
     mod.addIncludePath(b.path(subdir ++ "/lib/facil"));
     mod.addIncludePath(b.path(subdir ++ "/lib/facil/fiobj"));
-    mod.addIncludePath(b.path(subdir ++ "/lib/facil/cli"));
     mod.addIncludePath(b.path(subdir ++ "/lib/facil/http"));
     mod.addIncludePath(b.path(subdir ++ "/lib/facil/http/parsers"));
     if (use_openssl)
@@ -66,7 +65,6 @@ pub fn build_facilio(
             subdir ++ "/lib/facil/fiobj/fiobj_json.c",
             subdir ++ "/lib/facil/fiobj/fiobject.c",
             subdir ++ "/lib/facil/fiobj/fiobj_mustache.c",
-            subdir ++ "/lib/facil/cli/fio_cli.c",
         },
         .flags = flags.items,
     });

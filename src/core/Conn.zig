@@ -28,6 +28,17 @@ pub const Protocol = struct {
     on_timeout: ?*const fn (*Conn) void = null,
 };
 
+/// Pluggable byte-stream hooks (TLS). When `stream_vt` is null the connection
+/// uses raw syscalls (the common, zero-overhead path); a TLS stream swaps in
+/// SSL_read/SSL_write and forces the sendfile pread fallback (no kernel
+/// sendfile over an encrypted socket). `read`/`write` share `Conn`'s raw
+/// semantics: read -> ReadResult; write -> bytes accepted (0 = would block).
+pub const StreamVTable = struct {
+    read: *const fn (ctx: *anyopaque, fd: os.fd_t, buf: []u8) ReadResult,
+    write: *const fn (ctx: *anyopaque, fd: os.fd_t, data: []const u8) error{Closed}!usize,
+    deinit: *const fn (ctx: *anyopaque) void,
+};
+
 const Packet = struct {
     data: union(enum) {
         /// engine-owned copy (freed with the loop allocator)
@@ -57,6 +68,10 @@ fd: os.fd_t,
 handle: Handle,
 protocol: *const Protocol,
 udata: ?*anyopaque = null,
+
+/// optional TLS (or other) byte-stream hooks; null = raw syscalls
+stream_ctx: ?*anyopaque = null,
+stream_vt: ?*const StreamVTable = null,
 
 write_queue: std.DoublyLinkedList = .{},
 queued_packets: usize = 0,
@@ -91,6 +106,7 @@ pub const ReadResult = union(enum) {
 
 pub fn read(self: *Conn, buf: []u8) ReadResult {
     if (self.closed) return .closed;
+    if (self.stream_vt) |vt| return vt.read(self.stream_ctx.?, self.fd, buf);
     const n = os.read(self.fd, buf) catch |err| switch (err) {
         error.WouldBlock, error.Interrupted => return .would_block,
         else => return .closed,
@@ -176,6 +192,18 @@ fn pushPacket(self: *Conn, packet: Packet) WriteError!void {
 
 /// raw nonblocking write loop; returns bytes accepted (may be short)
 fn writeRaw(self: *Conn, data: []const u8) !usize {
+    if (self.stream_vt) |vt| {
+        var sent: usize = 0;
+        while (sent < data.len) {
+            const n = vt.write(self.stream_ctx.?, self.fd, data[sent..]) catch |err| {
+                if (sent > 0) return sent; // report progress; surface error next call
+                return err;
+            };
+            if (n == 0) return sent; // WANT_READ/WANT_WRITE -> retry later
+            sent += n;
+        }
+        return sent;
+    }
     var sent: usize = 0;
     while (sent < data.len) {
         const n = os.write(self.fd, data[sent..]) catch |err| switch (err) {
@@ -241,6 +269,13 @@ fn bufLen(p: *Packet) usize {
 
 /// returns true when the file packet completed, false when blocked/closed
 fn flushFile(self: *Conn, f: *@FieldType(@FieldType(Packet, "data"), "file")) bool {
+    // no kernel sendfile over an encrypted stream: pread + SSL_write instead
+    if (self.stream_vt != null) {
+        while (f.remaining > 0) {
+            if (!self.flushFileFallback(f)) return false;
+        }
+        return true;
+    }
     while (f.remaining > 0) {
         const want: usize = @intCast(@min(f.remaining, 1 << 20));
         if (os.sendFile(self.fd, f.fd, f.offset, want)) |n| {
@@ -334,6 +369,8 @@ fn scheduleClose(self: *Conn) void {
 /// reaps resources; called only by the owning loop
 pub fn deinitAndFree(self: *Conn) void {
     while (self.write_queue.first) |node| self.popPacket(node);
+    // TLS: SSL_shutdown + SSL_free before closing the fd (BIO is NOCLOSE)
+    if (self.stream_vt) |vt| vt.deinit(self.stream_ctx.?);
     os.close(self.fd);
     self.protocol.on_close(self);
     self.loop_allocator.destroy(self);

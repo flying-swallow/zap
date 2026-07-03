@@ -364,6 +364,8 @@ pub fn listen(settings: zap.HttpListenerSettings, cbs: Callbacks) !void {
             .ws_max_msg_size = settings.ws_max_msg_size,
             .log = settings.log,
             .max_clients = settings.max_clients,
+            // native TLS: Tls.fio_tls holds a *tls.openssl.Context on native
+            .tls_ctx = if (settings.tls) |t| t.fio_tls else null,
             .client_count = null, // patched below once `l` has a stable address
             .mimes = mimes(),
             .allocator = gpa,

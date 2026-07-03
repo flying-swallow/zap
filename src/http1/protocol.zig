@@ -19,6 +19,10 @@ const static = @import("static.zig");
 const mime = @import("mime.zig");
 const ws_conn = @import("../ws/connection.zig");
 const ws_handshake = @import("../ws/handshake.zig");
+const build_options = @import("zap_build_options");
+// TLS bridge onto Conn's stream vtable; only pulled in (and only links
+// libssl) when built with -Dopenssl. `tls_ctx` stays null otherwise.
+const tls_stream = if (build_options.openssl) @import("../tls/stream.zig") else struct {};
 
 pub const RequestData = request_data.RequestData;
 
@@ -34,6 +38,10 @@ pub const Settings = struct {
     ws_max_msg_size: usize = 262144,
     log: bool = false,
     max_clients: ?isize = null,
+    /// server-side TLS context (`*tls.openssl.Context`), or null for plaintext.
+    /// When set, each accepted connection is wrapped in an SSL session before
+    /// any protocol I/O. Only consulted when built with -Dopenssl.
+    tls_ctx: ?*anyopaque = null,
     /// live-connection counter for max_clients enforcement (shared across
     /// loops; owned by the listener). fio uses the raw fd number as a
     /// capacity proxy, which rejects valid connections once the process's fd
@@ -535,6 +543,17 @@ pub fn accept(loop: *Loop, fd: core_os.fd_t, settings: *const Settings) void {
         return failedAccept(settings, fd, counted);
     };
     hc.conn = conn;
+
+    // Wrap the connection in a server TLS session (handshake is driven lazily
+    // by the first read). On failure, close through the normal path so the
+    // protocol's onClose reclaims hc/buf/arena and the client slot.
+    if (comptime build_options.openssl) {
+        if (settings.tls_ctx) |ctx_ptr| {
+            tls_stream.attachServer(conn, @ptrCast(@alignCast(ctx_ptr)), allocator) catch {
+                conn.forceClose();
+            };
+        }
+    }
 }
 
 /// rolls back the connection count and closes the fd when setup fails after

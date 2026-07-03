@@ -72,6 +72,7 @@ pub fn build(b: *std.Build) !void {
     ) orelse .facilio;
     const zap_options = b.addOptions();
     zap_options.addOption(Backend, "backend", backend);
+    zap_options.addOption(bool, "openssl", use_openssl);
 
     const facilio = try build_facilio("facil.io", b, target, optimize, use_openssl);
 
@@ -82,6 +83,13 @@ pub fn build(b: *std.Build) !void {
     });
     zap_module.addOptions("zap_build_options", zap_options);
     zap_module.linkLibrary(facilio);
+    // The native backend links libssl/libcrypto directly for its own Zig TLS
+    // layer (facilio links them too, but only for its C TLS path).
+    if (use_openssl and backend == .native) {
+        zap_module.link_libc = true;
+        zap_module.linkSystemLibrary("ssl", .{});
+        zap_module.linkSystemLibrary("crypto", .{});
+    }
 
     const all_step = b.step("all", "build all examples");
 

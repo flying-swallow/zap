@@ -130,6 +130,50 @@ the wire suite):
   (fio sends none). Outgoing messages are not fragmented (fio splits large
   frames) — a single RFC-valid frame is sent regardless of size.
 
+## Native TLS (S12) notes
+
+`src/tls/` holds the native server-side TLS: `openssl.zig` (hand-written libssl
+externs — no cImport — wrapping one `SSL_CTX` and a per-connection `SSL`) and
+`stream.zig` (bridges the `SSL` session onto `core.Conn`'s new stream vtable).
+`src/tls.zig`'s public API (`init`/`deinit`/`addCertificate`/`trust`) is
+unchanged; it comptime-branches through the engine seam — the native+`-Dopenssl`
+path builds an `openssl.Context`, every other path keeps the `fio_tls_*` calls.
+The `Tls.fio_tls` opaque handle now carries a `*tls.openssl.Context` on native.
+
+Conn integration: `Conn` gained an optional `StreamVTable` (`stream_ctx` +
+`stream_vt`, both null on the plaintext hot path — a single predictable branch
+per read/write). When set, `read`→`SSL_read`, `writeRaw`→`SSL_write`, and
+`flushFile` is forced onto the pread+`SSL_write` fallback (no kernel sendfile
+over an encrypted socket), and `deinitAndFree` runs `SSL_shutdown`+`SSL_free`
+before closing the fd. TLS is attached in `http1/protocol.zig` `accept()` right
+after the connection is registered; the handshake is driven transparently by the
+first `SSL_read` (accept state), surfacing WANT_READ/WANT_WRITE as `would_block`
+so the existing edge-triggered read loop resumes it — no explicit handshake
+state machine (unlike fio's read/write/flush handshake-hook set).
+
+Build: `-Dopenssl` now also links `ssl`/`crypto` directly into the zap module on
+the native backend (facilio links them on its own path) and exposes an `openssl`
+build option; without it the whole `src/tls/` tree is pruned at comptime and no
+libssl symbols are referenced.
+
+Design choices (fio parity, less FFI surface): a single `SSL_CTX` holds all
+certificates and OpenSSL auto-selects — no per-hostname servername callback
+(matches fio; true multi-cert SNI selection for same-key-type certs is a shared
+limitation). `SSL_set_fd` gives OpenSSL the raw non-blocking fd (equivalent to
+fio's `BIO_new_socket`, fewer moving parts than a memory-BIO pair — the HTTP
+layer never pre-reads bytes, so there is nothing to feed into a read BIO). TLS
+1.2 minimum, no compression, partial + moving write buffers. Cert/key/trust load
+from files (`SSL_CTX_use_certificate_chain_file` / `_use_PrivateKey_file` /
+`_load_verify_locations`) rather than fio's in-memory PEM parsing.
+
+Validated on `-Dzap-backend=native -Dopenssl=true` (`examples/https` + `curl -k`):
+TLS 1.3 handshake, request/response, keep-alive over one session, a 1 MiB
+`sendBody` (byte-exact), a 4 MiB `sendFile` (md5-exact, exercising the
+sendfile-over-TLS pread fallback), 5 concurrent handshakes, and 5 concurrent
+4 MiB downloads (all md5-exact). Known gap (shared with fio): a WANT_WRITE raised
+mid-handshake or mid-`SSL_read` has no dedicated writable re-arm, so it relies on
+the next read/write edge — not observed in practice on TLS 1.3.
+
 ### First A/B (S10, informational — the gate is at S13)
 
 Back-to-back on one machine (16 keep-alive conns, 8s, ReleaseFast, 4 threads):

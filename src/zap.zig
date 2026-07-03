@@ -4,7 +4,13 @@
 const std = @import("std");
 
 /// The facilio C API. No need to use this.
+/// NOTE: only available on the facilio backend (-Dzap-backend=facilio).
 pub const fio = @import("fio.zig");
+
+/// The engine seam: comptime-selected HTTP backend (facilio C / native Zig).
+/// Used internally; see doc/native-backend.md.
+const engine = @import("engine.zig");
+const types = @import("engine/types.zig");
 
 /// Server-Side TLS function wrapper
 pub const Tls = @import("tls.zig");
@@ -43,11 +49,14 @@ pub const log = std.log.scoped(.zap);
 pub const http = @import("http.zig");
 pub const util = @import("util.zig");
 
+/// Arguments for zap.start()
+pub const StartArgs = types.StartArgs;
+
 /// Start the IO reactor
 ///
 /// Will start listeners etc.
-pub fn start(args: fio.fio_start_args) void {
-    fio.fio_start(args);
+pub fn start(args: StartArgs) void {
+    engine.impl.start(args);
 }
 
 /// Stop ZAP:
@@ -56,7 +65,7 @@ pub fn start(args: fio.fio_start_args) void {
 /// 2. Wait for all running request handlers to return
 /// 3. return from `zap.start(...)`
 pub fn stop() void {
-    fio.fio_stop();
+    engine.impl.stop();
 }
 
 /// Extremely simplistic zap debug function, to save a few keystrokes
@@ -66,35 +75,17 @@ pub fn debug(comptime fmt: []const u8, args: anytype) void {
 
 /// Registers a new mimetype to be used for files ending with the given extension.
 pub fn mimetypeRegister(file_extension: []const u8, mime_type_str: []const u8) void {
-    // NOTE: facil.io is expecting a non-const pointer to u8 values, but it does not
-    // not appear to actually modify the value.  Here we do a const cast so
-    // that it is easy to pass static strings to http_mimetype_register without
-    // needing to allocate a buffer on the heap.
-    const extension = @constCast(file_extension);
-    const mimetype = fio.fiobj_str_new(mime_type_str.ptr, mime_type_str.len);
-
-    fio.http_mimetype_register(extension.ptr, extension.len, mimetype);
+    engine.impl.mimetypeRegister(file_extension, mime_type_str);
 }
 
 /// Clears the Mime-Type registry (it will be empty after this call).
 pub fn mimetypeClear() void {
-    fio.http_mimetype_clear();
+    engine.impl.mimetypeClear();
 }
 
-pub const ListenError = error{
-    AlreadyListening,
-    ListenError,
-};
+pub const ListenError = types.ListenError;
 
-pub const HttpError = error{
-    HttpSendBody,
-    HttpSetContentType,
-    HttpSetHeader,
-    HttpParseBody,
-    HttpIterParams,
-    SetCookie,
-    SendFile,
-};
+pub const HttpError = types.HttpError;
 
 /// Http Content Type enum.
 /// Needs some love.
@@ -127,7 +118,7 @@ pub const HttpUpgradeFn = *const fn (r: Request, target_protocol: []const u8) an
 
 /// http finish, called when zap finishes. You get your udata back in the
 /// HttpFinishSetting struct.
-pub const HttpFinishSettings = [*c]fio.struct_http_settings_s;
+pub const HttpFinishSettings = engine.FinishHandle;
 
 /// Http finish callback type
 pub const HttpFinishFn = *const fn (HttpFinishSettings) anyerror!void;
@@ -168,15 +159,15 @@ pub const HttpListener = struct {
     }
 
     // we could make it dynamic by passing a HttpListener via udata
-    /// Used internally: the listener's facilio request callback
-    pub fn theOneAndOnlyRequestCallBack(r: [*c]fio.http_s) callconv(.c) void {
+    /// Used internally: dispatches the backend's on_request to the user callback
+    fn dispatchRequest(h: engine.RequestHandle) void {
         if (the_one_and_only_listener) |l| {
             var req: Request = .{
-                .path = util.fio2str(r.*.path),
-                .query = util.fio2str(r.*.query),
-                .body = util.fio2str(r.*.body),
-                .method = util.fio2str(r.*.method),
-                .h = r,
+                .path = engine.impl.getPath(h),
+                .query = engine.impl.getQuery(h),
+                .body = engine.impl.getBody(h),
+                .method = engine.impl.getMethod(h),
+                .h = h,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };
@@ -195,15 +186,15 @@ pub const HttpListener = struct {
         }
     }
 
-    /// Used internally: the listener's facilio response callback
-    pub fn theOneAndOnlyResponseCallBack(r: [*c]fio.http_s) callconv(.c) void {
+    /// Used internally: dispatches the backend's on_response to the user callback
+    fn dispatchResponse(h: engine.RequestHandle) void {
         if (the_one_and_only_listener) |l| {
             var req: Request = .{
-                .path = util.fio2str(r.*.path),
-                .query = util.fio2str(r.*.query),
-                .body = util.fio2str(r.*.body),
-                .method = util.fio2str(r.*.method),
-                .h = r,
+                .path = engine.impl.getPath(h),
+                .query = engine.impl.getQuery(h),
+                .body = engine.impl.getBody(h),
+                .method = engine.impl.getMethod(h),
+                .h = h,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };
@@ -218,32 +209,31 @@ pub const HttpListener = struct {
         }
     }
 
-    /// Used internally: the listener's facilio upgrade callback
-    pub fn theOneAndOnlyUpgradeCallBack(r: [*c]fio.http_s, target: [*c]u8, target_len: usize) callconv(.c) void {
+    /// Used internally: dispatches the backend's on_upgrade to the user callback
+    fn dispatchUpgrade(h: engine.RequestHandle, target: []const u8) void {
         if (the_one_and_only_listener) |l| {
             var req: Request = .{
-                .path = util.fio2str(r.*.path),
-                .query = util.fio2str(r.*.query),
-                .body = util.fio2str(r.*.body),
-                .method = util.fio2str(r.*.method),
-                .h = r,
+                .path = engine.impl.getPath(h),
+                .query = engine.impl.getQuery(h),
+                .body = engine.impl.getBody(h),
+                .method = engine.impl.getMethod(h),
+                .h = h,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };
-            const zigtarget: []u8 = target[0..target_len];
             req._is_finished = &req._is_finished_request_global;
 
             var user_context: Request.UserContext = .{};
             req._user_context = &user_context;
 
-            l.settings.on_upgrade.?(req, zigtarget) catch |err| {
+            l.settings.on_upgrade.?(req, target) catch |err| {
                 Logging.on_uncaught_error("HttpListener on_upgrade", err);
             };
         }
     }
 
-    /// Used internally: the listener's facilio finish callback
-    pub fn theOneAndOnlyFinishCallBack(s: [*c]fio.struct_http_settings_s) callconv(.c) void {
+    /// Used internally: dispatches the backend's on_finish to the user callback
+    fn dispatchFinish(s: engine.FinishHandle) void {
         if (the_one_and_only_listener) |l| {
             l.settings.on_finish.?(s) catch |err| {
                 Logging.on_uncaught_error("HttpListener on_finish", err);
@@ -253,44 +243,12 @@ pub const HttpListener = struct {
 
     /// Start listening
     pub fn listen(self: *HttpListener) !void {
-        var pfolder: [*c]const u8 = null;
-        var pfolder_len: usize = 0;
-
-        if (self.settings.public_folder) |pf| {
-            debug("HttpListener.listen(): public folder is {s}\n", .{pf});
-            pfolder_len = pf.len;
-            pfolder = pf.ptr;
-        }
-
-        const x: fio.http_settings_s = .{
-            .on_request = if (self.settings.on_request) |_| HttpListener.theOneAndOnlyRequestCallBack else null,
-            .on_upgrade = if (self.settings.on_upgrade) |_| HttpListener.theOneAndOnlyUpgradeCallBack else null,
-            .on_response = if (self.settings.on_response) |_| HttpListener.theOneAndOnlyResponseCallBack else null,
-            .on_finish = if (self.settings.on_finish) |_| HttpListener.theOneAndOnlyFinishCallBack else null,
-            .udata = null,
-            .public_folder = pfolder,
-            .public_folder_length = pfolder_len,
-            .max_header_size = 32 * 1024,
-            .max_body_size = self.settings.max_body_size orelse 50 * 1024 * 1024,
-            // fio provides good default:
-            .max_clients = self.settings.max_clients orelse 0,
-            .tls = if (self.settings.tls) |tls| tls.fio_tls else null,
-            .reserved1 = 0,
-            .reserved2 = 0,
-            .reserved3 = 0,
-            .ws_max_msg_size = 0,
-            .timeout = self.settings.timeout orelse 5,
-            .ws_timeout = self.settings.ws_timeout,
-            .log = if (self.settings.log) 1 else 0,
-            .is_client = 0,
-        };
-        var portbuf: [100]u8 = undefined;
-        const printed_port = try std.mem.printSentinel(&portbuf, "{d}", .{self.settings.port}, 0);
-
-        const ret = fio.http_listen(printed_port.ptr, self.settings.interface, x);
-        if (ret == -1) {
-            return error.ListenError;
-        }
+        try engine.impl.listen(self.settings, .{
+            .on_request = if (self.settings.on_request != null) HttpListener.dispatchRequest else null,
+            .on_response = if (self.settings.on_response != null) HttpListener.dispatchResponse else null,
+            .on_upgrade = if (self.settings.on_upgrade != null) HttpListener.dispatchUpgrade else null,
+            .on_finish = if (self.settings.on_finish != null) HttpListener.dispatchFinish else null,
+        });
 
         // set ourselves up to handle requests:
         // TODO: do we mind the race condition?
@@ -303,6 +261,8 @@ pub const HttpListener = struct {
 };
 
 /// Low-level API
+/// NOTE: facilio-backend only; talks to facil.io directly, bypassing the
+/// engine seam.
 pub const LowLevel = struct {
     /// lower level listening, if you don't want to use a listener but rather use
     /// the listen() function.

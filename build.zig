@@ -61,6 +61,18 @@ pub fn build(b: *std.Build) !void {
         break :blk false;
     };
 
+    // Engine backend selection for the native-backend migration
+    // (see doc/native-backend.md). facilio is the C backend (default);
+    // native is the pure-Zig backend (in development).
+    const Backend = enum { facilio, native };
+    const backend = b.option(
+        Backend,
+        "zap-backend",
+        "HTTP engine backend: facilio (C, default) or native (pure Zig, in development)",
+    ) orelse .facilio;
+    const zap_options = b.addOptions();
+    zap_options.addOption(Backend, "backend", backend);
+
     const facilio = try build_facilio("facil.io", b, target, optimize, use_openssl);
 
     const zap_module = b.addModule("zap", .{
@@ -68,6 +80,7 @@ pub fn build(b: *std.Build) !void {
         .target = target,
         .optimize = optimize,
     });
+    zap_module.addOptions("zap_build_options", zap_options);
     zap_module.linkLibrary(facilio);
 
     const all_step = b.step("all", "build all examples");

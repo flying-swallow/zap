@@ -1,0 +1,84 @@
+# Native backend migration
+
+zap is migrating its internals from the vendored facil.io C library
+(`facil.io/`) to pure Zig. The public API stays source-compatible throughout —
+the 23 examples and the test suites are the contract. At the end, `facil.io/`
+is deleted.
+
+## Strategy
+
+- **One flip.** The native reactor + HTTP/1.1 server are built together behind
+  the `-Dzap-backend=facilio|native` build option (default `facilio`). Each
+  step is unit-validated; end-to-end validation happens against the wire
+  characterization suites and the benchmark gate when the native backend is
+  assembled, then the default flips.
+- **The seam.** All backend access is funneled through `src/engine.zig`
+  (`engine.impl`), a comptime-selected namespace:
+  - `src/engine/types.zig` — backend-neutral leaf types (`HttpParam*`,
+    `CookieArgs`, `StrInfo`, `StartArgs`, ...)
+  - `src/engine/facil_backend.zig` — the C backend (code moved verbatim from
+    `request.zig`/`zap.zig`)
+  - `src/engine/native_backend.zig` — the native backend (stub until
+    assembled)
+  The public `Request`/`HttpListener`/`WebSockets` types never call facil.io
+  directly.
+- **Prefer std over ports.** Where facil.io hand-rolls a facility Zig's std
+  provides, the native side uses std: `std.crypto.hash.Sha1`/`std.base64`
+  (not fio_sha1/fio_base64), std hash maps + arenas (not FIOBJ), `std.fmt`/
+  `std.time` (not fio_ltoa/http_date2str), `std.posix` for
+  sockets/epoll/kqueue/sendfile. Only genuinely protocol-specific logic is
+  ported (parsers, keep-alive rules, `http_sendfile2` semantics, pub/sub
+  broadcast optimization).
+- **Scope.** Only what zap uses. Skipped: SSE, HTTP client mode, Redis, CLI,
+  HPACK, the fiobj JSON public API, `http_pause`/`resume`/`hijack`/`push`.
+  fork-worker clustering is dropped: the native backend runs a single process
+  with N event-loop threads; `workers > 1` logs a one-time warning.
+
+## Acceptance gates
+
+- `src/tests/test_wire_http1.zig` + `src/tests/test_wire_ws.zig` — raw-socket
+  wire characterization; both backends must pass unchanged.
+- `tools/bench/BASELINE.md` — the C-backend baseline; the native backend must
+  reach ≥85% throughput (plaintext ≥100k req/s, static ≥76k req/s), no p99
+  blowup, flat RSS in soak.
+- `zig build test` + `zig build all` on every step; both-backend CI matrix
+  from native assembly until excision.
+
+## Steps / status
+
+| step | content | status |
+|---|---|---|
+| S0 | wire characterization tests + bench baseline (Phase 0) | done (b1f2464) |
+| S1 | native Logging, drop fio_cli.c (Phase 1) | done (f43cb62) |
+| S2 | engine seam (`-Dzap-backend`, engine/, verbatim refactor) | done |
+| S3 | native pub/sub core (`src/core/PubSub.zig`, `glob.zig`) | todo |
+| S4 | native HTTP/1 parser + differential fuzz vs C (`src/http1/parser.zig`) | todo |
+| S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | todo |
+| S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | todo |
+| S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | todo |
+| S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | todo |
+| S9 | engine + listener + pub/sub binding (`src/core/{Engine,Listener}.zig`) | todo |
+| S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | todo |
+| S11 | native websockets (`src/ws/`) | todo |
+| S12 | native TLS via OpenSSL wrapper (`src/tls/`) | todo |
+| S13 | flip default backend to native (bench gate) | todo |
+| S14 | excision: delete `facil.io/`, `src/fio.zig`; wire native mustache first | todo |
+
+The native mustache engine (`src/mustache/engine.zig`) is authored but
+deliberately unwired; it must replace the C `fiobj_mustache` path before S14
+deletes `facil.io/`.
+
+## Documented behavior deviations (native vs C)
+
+- Requests bearing both `Transfer-Encoding` and `Content-Length` are rejected
+  with 400 (facil.io silently prefers Content-Length — a request-smuggling
+  hazard).
+- `ws_max_msg_size` from `HttpListenerSettings` is honored (the facilio
+  backend hardcodes 0 → 256KiB default).
+- No fork workers (see Scope above).
+
+Everything else — header lowercasing, repeated-header array stringification,
+param type-coercion/nesting/ordering quirks, cookie flag encoding and
+attribute order, `http_sendfile2` semantics (index.html, `.gz` sibling,
+ETag/304, single-range 206, `<status>.html` error pages), auto-finish with
+Date/Content-Length — is replicated exactly and pinned by the wire suites.

@@ -2,6 +2,8 @@ const std = @import("std");
 const zap = @import("zap.zig");
 const fio = @import("fio.zig");
 const util = @import("util.zig");
+const engine = @import("engine.zig");
+const types = @import("engine/types.zig");
 
 /// The Handle type used for WebSocket connections. Do not mess with this.
 pub const WsHandle = ?*fio.ws_s;
@@ -49,7 +51,7 @@ pub fn Handler(comptime ContextType: type) type {
         };
 
         /// This function will end the HTTP stage of the connection and attempt to "upgrade" to a WebSockets connection.
-        pub fn upgrade(h: [*c]fio.http_s, settings: *WebSocketSettings) WebSocketError!void {
+        pub fn upgrade(h: engine.RequestHandle, settings: *WebSocketSettings) WebSocketError!void {
             const fio_settings: fio.websocket_settings_s = .{
                 .on_message = internal_on_message,
                 .on_open = internal_on_open,
@@ -179,7 +181,7 @@ pub fn Handler(comptime ContextType: type) type {
             /// on unsubscribe callback
             on_unsubscribe: ?SubscriptionOnUnsubscribeFn = null,
             /// this is not wrapped nicely yet
-            match: fio.fio_match_fn = null,
+            match: types.MatchFn = null,
             /// When using direct message forwarding (no on_message callback), this indicates if
             /// messages should be sent to the client as binary blobs, which is the safest approach.
             /// By default, facil.io will test for UTF-8 data validity and send the data as text if

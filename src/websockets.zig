@@ -52,16 +52,23 @@ pub fn Handler(comptime ContextType: type) type {
 
         /// This function will end the HTTP stage of the connection and attempt to "upgrade" to a WebSockets connection.
         pub fn upgrade(h: engine.RequestHandle, settings: *WebSocketSettings) WebSocketError!void {
-            const fio_settings: fio.websocket_settings_s = .{
-                .on_message = internal_on_message,
-                .on_open = internal_on_open,
-                .on_ready = internal_on_ready,
-                .on_shutdown = internal_on_shutdown,
-                .on_close = internal_on_close,
-                .udata = settings,
-            };
-            if (fio.http_upgrade2ws(h, fio_settings) != 0) {
+            if (engine.kind == .native) {
+                // native websocket upgrade is not implemented yet (S11); the
+                // native backend rejects upgrades so this module still
+                // compiles. The comptime branch prunes the fio path below.
                 return error.UpgradeError;
+            } else {
+                const fio_settings: fio.websocket_settings_s = .{
+                    .on_message = internal_on_message,
+                    .on_open = internal_on_open,
+                    .on_ready = internal_on_ready,
+                    .on_shutdown = internal_on_shutdown,
+                    .on_close = internal_on_close,
+                    .udata = settings,
+                };
+                if (fio.http_upgrade2ws(h, fio_settings) != 0) {
+                    return error.UpgradeError;
+                }
             }
         }
 
@@ -209,7 +216,10 @@ pub fn Handler(comptime ContextType: type) type {
                 .channel = util.str2fio(args.channel),
                 .on_message = if (args.on_message) |_| internal_subscription_on_message else null,
                 .on_unsubscribe = if (args.on_unsubscribe) |_| internal_subscription_on_unsubscribe else null,
-                .match = args.match,
+                // native StrInfo is a distinct (layout-identical) type, so the
+                // callconv(.c) fn-pointer needs a reinterpret there; on facilio
+                // the types are identical and it passes straight through.
+                .match = if (engine.kind == .native) @ptrCast(args.match) else args.match,
                 .force_binary = if (args.force_binary) 1 else 0,
                 .force_text = if (args.force_text) 1 else 0,
                 .udata = args,

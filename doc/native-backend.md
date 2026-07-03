@@ -58,7 +58,7 @@ is deleted.
 | S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | done |
 | S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | done |
 | S9 | engine + listener + pub/sub binding (`src/core/Engine.zig`) | done |
-| S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | todo |
+| S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | done |
 | S11 | native websockets (`src/ws/`) | todo |
 | S12 | native TLS via OpenSSL wrapper (`src/tls/`) | todo |
 | S13 | flip default backend to native (bench gate) | todo |
@@ -81,7 +81,27 @@ deletes `facil.io/`.
   stringifies the FIOBJ array into "unknown_type").
 - `ws_max_msg_size` from `HttpListenerSettings` is honored (the facilio
   backend hardcodes 0 → 256KiB default).
+- `max_clients` counts *live connections* and rejects with a canned 503 once
+  the limit is reached. facil.io instead compares the raw fd number against
+  `max_clients` (its connection table is fd-indexed), which spuriously rejects
+  valid connections once the process's fd numbers climb past the limit — e.g.
+  `test_auth` sets `max_clients = 10` and would be refused the moment an
+  accepted socket lands on fd ≥ 10. The counter is decremented on close.
 - No fork workers (see Scope above).
+
+## Native backend assembly (S10) notes
+
+- The read loop keeps request headers as zero-copy slices into the connection
+  buffer, so a body larger than the buffer (`max_header_size`, 32KiB) cannot be
+  handled by compacting the whole buffer mid-request. Instead the loop reclaims
+  only the *body* region (everything at/after `body_buf_start`, already copied
+  into `req.body`) while leaving the header slices before it untouched — so
+  arbitrarily large Content-Length / chunked bodies stream through a fixed
+  buffer. Verified by the `large body` wire scenario (100KiB, MD5-checked).
+- `src/websockets.zig` is comptime-gated on `engine.kind`: on the native
+  backend `upgrade()` returns `error.UpgradeError` (native websockets are S11)
+  and the fio path is pruned so the module still compiles. `test_wire_ws`
+  therefore fails on native until S11; every other suite passes.
 
 Everything else — header lowercasing, repeated-header array stringification,
 param type-coercion/nesting/ordering quirks, cookie flag encoding and

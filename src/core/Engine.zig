@@ -88,19 +88,30 @@ pub fn deinit(self: *Engine) void {
 
 pub const ListenError = error{ ListenError, OutOfMemory };
 
-/// binds a TCP listener; `interface` null/empty or "0.0.0.0" binds ANY.
-/// on_open(loop, fd, ctx) runs on the loop that owns the new connection.
-/// Must be called before start().
-pub fn listenTcp(self: *Engine, interface: ?[]const u8, port: u16, on_open: OnOpenFn, ctx: ?*anyopaque) ListenError!os.fd_t {
+/// binds a nonblocking listener socket without adopting it (for callers
+/// that need bind errors before the engine exists — http_listen parity)
+pub fn bindTcp(interface: ?[]const u8, port: u16) ListenError!os.fd_t {
     var addr4: u32 = 0;
     if (interface) |ifc| {
         if (ifc.len != 0 and !std.mem.eql(u8, ifc, "0.0.0.0")) {
             addr4 = os.parseIp4(ifc) orelse return error.ListenError;
         }
     }
-    const fd = os.tcpListen(addr4, port, 1024, false) catch return error.ListenError;
-    errdefer os.close(fd);
+    return os.tcpListen(addr4, port, 1024, false) catch error.ListenError;
+}
 
+/// binds a TCP listener; `interface` null/empty or "0.0.0.0" binds ANY.
+/// on_open(loop, fd, ctx) runs on the loop that owns the new connection.
+/// Must be called before start().
+pub fn listenTcp(self: *Engine, interface: ?[]const u8, port: u16, on_open: OnOpenFn, ctx: ?*anyopaque) ListenError!os.fd_t {
+    const fd = try bindTcp(interface, port);
+    errdefer os.close(fd);
+    try self.adoptListener(fd, on_open, ctx);
+    return fd;
+}
+
+/// registers an already-bound listener fd (takes ownership)
+pub fn adoptListener(self: *Engine, fd: os.fd_t, on_open: OnOpenFn, ctx: ?*anyopaque) ListenError!void {
     const spec = ListenerSpec{ .fd = fd, .on_open = on_open, .ctx = ctx };
     try self.listeners.append(self.allocator, spec);
 
@@ -118,7 +129,6 @@ pub fn listenTcp(self: *Engine, interface: ?[]const u8, port: u16, on_open: OnOp
         // kqueue: loop 0 accepts, connections round-robin via the injector
         self.loops[0].addListener(fd, engineAccept, actx) catch return error.ListenError;
     }
-    return fd;
 }
 
 fn engineAccept(loop: *Loop, listener_fd: os.fd_t, ctx: ?*anyopaque) void {

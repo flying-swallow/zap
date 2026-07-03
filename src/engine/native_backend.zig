@@ -446,3 +446,38 @@ pub fn mimetypeFind(file_extension: []const u8) ?[]const u8 {
 pub fn mimetypeClear() void {
     mimes().clear();
 }
+
+// ---------------------------------------------------------------------------
+// websockets
+// ---------------------------------------------------------------------------
+
+const ws = native.ws;
+
+/// The native websocket handle (mirrors fio's `?*ws_s`).
+pub const WsHandle = ?*ws.connection.WsConn;
+/// Type-erased connection callbacks supplied by `WebSockets.Handler`.
+pub const WsCallbacks = ws.connection.Callbacks;
+pub const WsSubscribeArgs = ws.connection.SubscribeArgs;
+
+pub fn wsUpgrade(h: RequestHandle, cbs: WsCallbacks) error{UpgradeError}!void {
+    const engine = the_engine orelse return error.UpgradeError;
+    return h.beginWsUpgrade(cbs, &engine.pubsub, gpa);
+}
+
+pub fn wsWrite(handle: WsHandle, message: []const u8, is_text: bool) error{WriteError}!void {
+    const conn = handle orelse return error.WriteError;
+    return conn.write(message, is_text);
+}
+
+pub fn wsClose(handle: WsHandle) void {
+    if (handle) |conn| conn.close();
+}
+
+pub fn wsSubscribe(handle: WsHandle, args: WsSubscribeArgs) error{SubscribeError}!usize {
+    const conn = handle orelse return error.SubscribeError;
+    return conn.subscribe(args) catch return error.SubscribeError;
+}
+
+pub fn wsPublish(channel: []const u8, message: []const u8, is_json: bool) void {
+    if (the_engine) |e| e.pubsub.publish(channel, message, is_json) catch {};
+}

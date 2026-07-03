@@ -10,12 +10,15 @@ const Allocator = std.mem.Allocator;
 const core_os = @import("../core/os.zig");
 const Conn = @import("../core/Conn.zig");
 const Loop = @import("../core/Loop.zig");
+const PubSub = @import("../core/PubSub.zig");
 const parser_mod = @import("parser.zig");
 const request_data = @import("request_data.zig");
 const response = @import("response.zig");
 const body_parser = @import("body_parser.zig");
 const static = @import("static.zig");
 const mime = @import("mime.zig");
+const ws_conn = @import("../ws/connection.zig");
+const ws_handshake = @import("../ws/handshake.zig");
 
 pub const RequestData = request_data.RequestData;
 
@@ -74,6 +77,10 @@ pub const Http1Conn = struct {
     body_buf_start: ?usize = null,
     /// whether this connection holds a max_clients slot (decrement on close)
     counted: bool = false,
+    /// set when the request upgraded to websockets; the HTTP layer stops
+    /// parsing and the protocol swap runs after the read loop unwinds
+    upgraded: bool = false,
+    pending_ws: ?*ws_conn.WsConn = null,
 
     pub fn a(self: *Http1Conn) Allocator {
         return self.arena.allocator();
@@ -132,8 +139,40 @@ pub const Http1Conn = struct {
     pub fn onRequest(self: *Http1Conn) bool {
         self.requests_in_burst += 1;
         self.dispatch();
+        // upgraded: return true (a clean request end, NOT a parser error);
+        // the consume() loop stops on its own via the `!upgraded` guard and
+        // the protocol swap is deferred to onData
+        if (self.upgraded) return true;
         // stop the parse loop if the connection is going away
         return !(self.close_after or self.conn.isClosed());
+    }
+
+    /// websocket upgrade (called by the backend from the user's on_upgrade):
+    /// writes the 101 response and stages a WsConn; the actual protocol swap
+    /// + leftover handoff happens once the HTTP read loop unwinds.
+    pub fn beginWsUpgrade(
+        self: *Http1Conn,
+        cbs: ws_conn.Callbacks,
+        pubsub: *PubSub,
+        allocator: Allocator,
+    ) error{UpgradeError}!void {
+        const key = self.req.headers.get("sec-websocket-key") orelse return error.UpgradeError;
+        var respbuf: [ws_handshake.response_max]u8 = undefined;
+        const resp = ws_handshake.response(&respbuf, key);
+        self.conn.writeCopy(resp) catch return error.UpgradeError;
+        const wsconn = ws_conn.WsConn.create(self.conn.loop, self.conn, .{
+            .callbacks = cbs,
+            .max_msg_size = self.settings.ws_max_msg_size,
+            .timeout = self.settings.ws_timeout,
+            .pubsub = pubsub,
+            .allocator = allocator,
+            .client_count = self.settings.client_count,
+        }) catch return error.UpgradeError;
+        // transfer the max_clients slot to the websocket connection
+        wsconn.counted = self.counted;
+        self.counted = false;
+        self.upgraded = true;
+        self.pending_ws = wsconn;
     }
     pub fn onResponse(_: *Http1Conn) bool {
         return false;
@@ -163,6 +202,9 @@ pub const Http1Conn = struct {
                 self.sendErrorPage(400);
             } else if (s.on_upgrade) |on_upgrade| {
                 on_upgrade(self, upgrade);
+                // if the handler upgraded, the protocol swap is deferred to
+                // onData — do NOT finish/reset the (now handed-off) request
+                if (self.upgraded) return;
             } else {
                 self.sendErrorPage(400);
             }
@@ -321,7 +363,7 @@ pub const Http1Conn = struct {
     // -- read loop -------------------------------------------------------------
 
     fn consume(self: *Http1Conn) void {
-        while (!self.close_after and !self.conn.isClosed()) {
+        while (!self.close_after and !self.conn.isClosed() and !self.upgraded) {
             // compact between requests so slices never move mid-request
             if (self.parser.state.flags == 0 and self.parse_pos > 0) {
                 std.mem.copyForwards(u8, self.buf[0 .. self.buf_len - self.parse_pos], self.buf[self.parse_pos..self.buf_len]);
@@ -396,8 +438,23 @@ pub const Http1Conn = struct {
     fn resumeConsume(conn: *Conn, _: ?*anyopaque) void {
         const self: *Http1Conn = @ptrCast(@alignCast(conn.udata));
         self.consume();
+        if (self.upgraded) finishWsUpgrade(self);
     }
 };
+
+/// Completes a staged websocket upgrade after the HTTP read loop unwinds:
+/// swaps the connection to the ws protocol (handing over any over-read
+/// bytes) and frees the now-detached HTTP connection state.
+fn finishWsUpgrade(hc: *Http1Conn) void {
+    const wsconn = hc.pending_ws.?;
+    const leftover = hc.buf[hc.parse_pos..hc.buf_len];
+    wsconn.attach(leftover);
+    // the socket now belongs to the websocket protocol; free HTTP-side state
+    const allocator = hc.settings.allocator;
+    hc.arena.deinit();
+    allocator.free(hc.buf);
+    allocator.destroy(hc);
+}
 
 // ---------------------------------------------------------------------------
 // core.Conn protocol vtable
@@ -407,6 +464,7 @@ fn onData(conn: *Conn) void {
     const hc: *Http1Conn = @ptrCast(@alignCast(conn.udata));
     hc.requests_in_burst = 0;
     hc.consume();
+    if (hc.upgraded) finishWsUpgrade(hc);
 }
 
 fn onClose(conn: *Conn) void {

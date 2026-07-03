@@ -59,7 +59,7 @@ is deleted.
 | S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | done |
 | S9 | engine + listener + pub/sub binding (`src/core/Engine.zig`) | done |
 | S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | done |
-| S11 | native websockets (`src/ws/`) | todo |
+| S11 | native websockets (`src/ws/`) | done |
 | S12 | native TLS via OpenSSL wrapper (`src/tls/`) | todo |
 | S13 | flip default backend to native (bench gate) | todo |
 | S14 | excision: delete `facil.io/`, `src/fio.zig`; wire native mustache first | todo |
@@ -99,9 +99,36 @@ deletes `facil.io/`.
   arbitrarily large Content-Length / chunked bodies stream through a fixed
   buffer. Verified by the `large body` wire scenario (100KiB, MD5-checked).
 - `src/websockets.zig` is comptime-gated on `engine.kind`: on the native
-  backend `upgrade()` returns `error.UpgradeError` (native websockets are S11)
-  and the fio path is pruned so the module still compiles. `test_wire_ws`
-  therefore fails on native until S11; every other suite passes.
+  backend the public API (`upgrade`/`write`/`close`/`publish`/`subscribe`)
+  routes through the engine seam into `src/ws/`, while the fio path is pruned.
+
+## Native WebSockets (S11) notes
+
+`src/ws/` holds the native RFC 6455 stack: `frame.zig` (codec — unmasks client
+payloads in place, 7/16/64-bit lengths, control-frame + RSV validation),
+`handshake.zig` (Sec-WebSocket-Accept via `std.crypto.hash.Sha1`+base64, 101
+response), and `connection.zig` (the `core.Conn` protocol: reassembly, ping/
+pong, close, idle→ping, pub/sub with per-connection loop affinity and
+framed-once broadcast payloads). The HTTP→WS handoff lives in
+`http1/protocol.zig`: the upgrade writes the 101 and stages a `WsConn`, then the
+protocol swap + over-read-byte handover happen once the HTTP read loop unwinds
+(`onData`), so no callback runs re-entrantly. `on_open` is deferred (fio's
+`on_data_first` order) and any pipelined frames are parsed after it. Pub/sub
+deliveries pin a loop-affinity hint (`PubSub.SubscribeArgs.affinity`) so writes
+happen on the connection's owning thread. Validated by `test_wire_ws` on native:
+handshake, text/binary echo, fragmentation, ping/pong, 70KiB message, 2-conn
+broadcast, close.
+
+Deviations from facil.io's WS (all stricter / more RFC-correct; none observed by
+the wire suite):
+- RSV bits, over-long/fragmented control frames, and reserved opcodes are
+  rejected (1002); fio ignores RSV and does not bound control frames.
+- `ws_max_msg_size` is enforced from the declared frame length before buffering
+  the body; fio checks per-frame too but the zap facilio path hardcodes 0.
+- A normal received Close closes the TCP connection without echoing a Close
+  frame (fio parity); protocol-error closes send a Close with a status code
+  (fio sends none). Outgoing messages are not fragmented (fio splits large
+  frames) — a single RFC-valid frame is sent regardless of size.
 
 ### First A/B (S10, informational — the gate is at S13)
 

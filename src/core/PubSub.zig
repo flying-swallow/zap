@@ -60,6 +60,11 @@ pub const SubscribeArgs = struct {
     on_message: OnMessage,
     on_unsubscribe: ?OnUnsubscribe = null,
     udata: ?*anyopaque = null,
+    /// opaque delivery-affinity hint passed to the Scheduler unchanged. The
+    /// engine interprets it as the target event loop so a subscription's
+    /// deliveries run on the connection's owning loop (websocket writes must
+    /// happen there). null = the scheduler's default routing.
+    affinity: ?*anyopaque = null,
 };
 
 // ---------------------------------------------------------------------------
@@ -137,6 +142,8 @@ pub const Subscription = struct {
     on_message: ?OnMessage,
     on_unsubscribe: ?OnUnsubscribe,
     udata: ?*anyopaque,
+    /// opaque delivery-affinity hint (see SubscribeArgs.affinity)
+    affinity: ?*anyopaque = null,
     refs: std.atomic.Value(u32),
     unsubscribed: std.atomic.Value(bool) = .init(false),
 
@@ -185,6 +192,10 @@ pub const Subscription = struct {
 
     pub fn getUdata(s: *Subscription) ?*anyopaque {
         return s.udata;
+    }
+
+    pub fn getAffinity(s: *Subscription) ?*anyopaque {
+        return s.affinity;
     }
 
     pub fn channelName(s: *Subscription) []const u8 {
@@ -265,6 +276,7 @@ pub fn subscribe(self: *PubSub, args: SubscribeArgs) !*Subscription {
         .on_message = args.on_message,
         .on_unsubscribe = args.on_unsubscribe,
         .udata = args.udata,
+        .affinity = args.affinity,
         .refs = .init(1),
     };
 

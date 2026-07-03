@@ -330,6 +330,20 @@ pub fn build(b: *std.Build) !void {
         });
         const engine_test_step = b.step("test-engine", "Run native engine tests");
         test_system.addRunInstallToStep(engine_tests, engine_test_step);
+
+        // native websockets: frame codec, handshake, connection protocol
+        const ws_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_ws.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        ws_tests_module.addImport("native", native_module);
+        const ws_tests = b.addTest(.{
+            .name = "ws_tests",
+            .root_module = ws_tests_module,
+        });
+        const ws_test_step = b.step("test-ws", "Run native websocket tests");
+        test_system.addRunInstallToStep(ws_tests, ws_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

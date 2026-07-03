@@ -12,6 +12,7 @@ pub const Conn = @import("core/Conn.zig");
 pub const Loop = @import("core/Loop.zig");
 pub const Engine = @import("core/Engine.zig");
 pub const http1 = @import("http1/http1.zig");
+pub const ws = @import("ws/ws.zig");
 
 test {
     // collect the inline tests of all submodules
@@ -30,4 +31,7 @@ test {
     _ = http1.body_parser;
     _ = http1.static;
     _ = http1.mime;
+    _ = ws.frame;
+    _ = ws.handshake;
+    _ = ws.connection;
 }

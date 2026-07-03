@@ -256,8 +256,13 @@ fn pubsubSchedule(ctx: ?*anyopaque, sub: *PubSub.Subscription) void {
             engine.pubsub.drain(s);
         }
     };
-    const idx = self.next_loop.fetchAdd(1, .monotonic) % self.loops.len;
-    self.loops[idx].inject(.{ .plain = .{ .run = Drain.run, .ctx1 = self, .ctx2 = sub } }) catch {
+    // websocket subscriptions pin an affinity loop so deliveries write on the
+    // connection's owning thread; everything else round-robins across loops
+    const target: *Loop = if (sub.getAffinity()) |aff|
+        @ptrCast(@alignCast(aff))
+    else
+        &self.loops[self.next_loop.fetchAdd(1, .monotonic) % self.loops.len];
+    target.inject(.{ .plain = .{ .run = Drain.run, .ctx1 = self, .ctx2 = sub } }) catch {
         // loop gone or OOM: drain inline as a last resort
         self.pubsub.drain(sub);
     };

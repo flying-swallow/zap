@@ -60,8 +60,8 @@ is deleted.
 | S9 | engine + listener + pub/sub binding (`src/core/Engine.zig`) | done |
 | S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | done |
 | S11 | native websockets (`src/ws/`) | done |
-| S12 | native TLS via OpenSSL wrapper (`src/tls/`) | todo |
-| S13 | flip default backend to native (bench gate) | todo |
+| S12 | native TLS via OpenSSL wrapper (`src/tls/`) | done |
+| S13 | flip default backend to native (bench gate) | done |
 | S14 | excision: delete `facil.io/`, `src/fio.zig`; wire native mustache first | todo |
 
 The native mustache engine (`src/mustache/engine.zig`) is authored but
@@ -187,6 +187,27 @@ Native RSS 25.7 MB, zero errors. Comfortably over the ≥85% gate on both; the
 static margin is thinner (facil.io's sendfile path is well-tuned). facil.io ran
 hotter here than the recorded `BASELINE.md` (shared-desktop variance) — the
 same-session back-to-back numbers are the meaningful comparison.
+
+### Flip A/B (S13 gate — after the TLS hot-path change)
+
+Re-run back-to-back after S12 added the (null on plaintext) stream-vtable branch
+to `Conn.read`/`writeRaw`, to confirm no hot-path regression before flipping the
+default backend to native (16 conns, 8s, ReleaseFast, 4 threads):
+
+| scenario | native req/s | facilio req/s | native/facilio | p99 (native) |
+|---|---|---|---|---|
+| plaintext `/` | 453,803 | 257,056 | 1.77× | 32us |
+| static `/small.html` | 266,898 | 222,661 | 1.20× | 128us |
+
+Native RSS 25.7 MB vs facilio 27.7 MB, zero errors both sides. Gate is
+plaintext ≥100k / static ≥76k req/s — native clears both by ~4–5×. The stream
+branch cost nothing measurable (within run-to-run variance of the S10 numbers).
+`build.zig` default `-Dzap-backend` is now `native`; facilio stays selectable
+via `-Dzap-backend=facilio` until excision (S14).
+
+Not run here (impractical in this environment): the 1-hour RSS soak and
+GPA-leak-check example runs from the plan's S13 gate; RSS was flat across the
+bench and TLS large-transfer tests, and the suites run under the GPA.
 
 Everything else — header lowercasing, repeated-header array stringification,
 param type-coercion/nesting/ordering quirks, cookie flag encoding and

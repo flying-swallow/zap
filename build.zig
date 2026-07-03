@@ -187,6 +187,10 @@ pub fn build(b: *std.Build) !void {
     test_system.addTest("src/tests/test_sendfile.zig", "sendfile");
     test_system.addTest("src/tests/test_recvfile.zig", "recv");
     test_system.addTest("src/tests/test_recvfile_notype.zig", "recv_notype");
+    // wire-level characterization tests: the behavioral contract for the
+    // native-backend migration (see doc/native-backend.md)
+    test_system.addTest("src/tests/test_wire_http1.zig", "wire_http1");
+    test_system.addTest("src/tests/test_wire_ws.zig", "wire_ws");
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.
     //       So, for now, we just force the exe to be built, so in order that
@@ -217,6 +221,34 @@ pub fn build(b: *std.Build) !void {
     docserver_run_step.dependOn(docserver_step);
 
     all_step.dependOn(&docserver_build_step.step);
+
+    //
+    // bench loadgen (always ReleaseFast; used to A/B the http backends)
+    //
+    const loadgen_mod = b.createModule(.{
+        .root_source_file = b.path("./tools/bench/loadgen.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    const loadgen_exe = b.addExecutable(.{
+        .name = "loadgen",
+        .root_module = loadgen_mod,
+    });
+    const loadgen_step = b.step("loadgen", "Build the benchmark load generator");
+    loadgen_step.dependOn(&b.addInstallArtifact(loadgen_exe, .{}).step);
+
+    const bench_server_mod = b.createModule(.{
+        .root_source_file = b.path("./tools/bench/bench_server.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    bench_server_mod.addImport("zap", zap_module);
+    const bench_server_exe = b.addExecutable(.{
+        .name = "bench_server",
+        .root_module = bench_server_mod,
+    });
+    const bench_server_step = b.step("bench-server", "Build the benchmark server (ReleaseFast)");
+    bench_server_step.dependOn(&b.addInstallArtifact(bench_server_exe, .{}).step);
 
     //
     // announceybot

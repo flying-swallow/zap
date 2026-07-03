@@ -56,7 +56,7 @@ is deleted.
 | S5 | request data model + response serializer (`src/http1/request_data.zig`, `response.zig`) | done |
 | S6 | body parsing: urlencoded + multipart (`src/http1/body_parser.zig`) | done |
 | S7 | static files + mime (`src/http1/static.zig`, `mime.zig`) | done |
-| S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | todo |
+| S8 | reactor core (`src/core/{Poller,ConnTable,Conn,Loop}.zig`) | done |
 | S9 | engine + listener + pub/sub binding (`src/core/{Engine,Listener}.zig`) | todo |
 | S10 | native backend assembly; all HTTP suites pass on `-Dzap-backend=native` | todo |
 | S11 | native websockets (`src/ws/`) | todo |

@@ -6,6 +6,10 @@ pub const PubSub = @import("core/PubSub.zig");
 pub const glob = @import("core/glob.zig");
 pub const sync = @import("core/sync.zig");
 pub const os = @import("core/os.zig");
+pub const Poller = @import("core/Poller.zig");
+pub const ConnTable = @import("core/ConnTable.zig");
+pub const Conn = @import("core/Conn.zig");
+pub const Loop = @import("core/Loop.zig");
 pub const http1 = @import("http1/http1.zig");
 
 test {
@@ -14,6 +18,10 @@ test {
     _ = glob;
     _ = sync;
     _ = os;
+    _ = Poller;
+    _ = ConnTable;
+    _ = Conn;
+    _ = Loop;
     _ = http1.parser;
     _ = http1.request_data;
     _ = http1.response;

@@ -302,6 +302,20 @@ pub fn build(b: *std.Build) !void {
         });
         const static_test_step = b.step("test-http1-static", "Run native static-file/mime unit tests");
         test_system.addRunInstallToStep(static_tests, static_test_step);
+
+        // reactor core: echo protocol over real sockets on a native loop
+        const core_tests_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_core.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        core_tests_module.addImport("native", native_module);
+        const core_tests = b.addTest(.{
+            .name = "core_tests",
+            .root_module = core_tests_module,
+        });
+        const core_test_step = b.step("test-core", "Run native reactor core tests");
+        test_system.addRunInstallToStep(core_tests, core_test_step);
     }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.

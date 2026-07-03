@@ -46,7 +46,7 @@ fn linuxRet(rc: usize) Error!usize {
 }
 
 fn cRet(rc: isize) Error!usize {
-    if (rc < 0) return errnoToError(c._errno().*);
+    if (rc < 0) return errnoToError(@as(c.E, @enumFromInt(c._errno().*)));
     return @intCast(rc);
 }
 
@@ -172,6 +172,176 @@ pub fn write(fd: fd_t, buf: []const u8) Error!usize {
         return try linuxRet(linux.write(fd, buf.ptr, buf.len));
     } else {
         return try cRet(c.write(fd, buf.ptr, buf.len));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sockets
+// ---------------------------------------------------------------------------
+
+/// parses a dotted-quad IPv4 address; null on failure
+pub fn parseIp4(s: []const u8) ?u32 {
+    var out: u32 = 0;
+    var it = std.mem.splitScalar(u8, s, '.');
+    var parts: usize = 0;
+    while (it.next()) |part| {
+        const v = std.fmt.parseInt(u8, part, 10) catch return null;
+        out = (out << 8) | v;
+        parts += 1;
+    }
+    if (parts != 4) return null;
+    return out;
+}
+
+/// nonblocking, cloexec TCP listener on addr4 (host order; 0 = INADDR_ANY)
+pub fn tcpListen(addr4: u32, port: u16, backlog: u32, reuseport: bool) Error!fd_t {
+    const sa = std.posix.sockaddr.in{
+        .family = AF_INET,
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = std.mem.nativeToBig(u32, addr4),
+        .zero = @splat(0),
+    };
+    if (is_linux) {
+        const fd_rc = try linuxRet(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0));
+        const fd: fd_t = @intCast(fd_rc);
+        errdefer close(fd);
+        var one: c_int = 1;
+        _ = try linuxRet(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), @sizeOf(c_int)));
+        if (reuseport)
+            _ = try linuxRet(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.REUSEPORT, @ptrCast(&one), @sizeOf(c_int)));
+        _ = try linuxRet(linux.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+        _ = try linuxRet(linux.listen(fd, backlog));
+        return fd;
+    } else {
+        const fd: fd_t = @intCast(try cRet(c.socket(c.AF.INET, c.SOCK.STREAM, 0)));
+        errdefer close(fd);
+        try setNonblockCloexec(fd);
+        var one: c_int = 1;
+        _ = try cRet(c.setsockopt(fd, c.SOL.SOCKET, c.SO.REUSEADDR, @ptrCast(&one), @sizeOf(c_int)));
+        if (reuseport)
+            _ = try cRet(c.setsockopt(fd, c.SOL.SOCKET, c.SO.REUSEPORT, @ptrCast(&one), @sizeOf(c_int)));
+        _ = try cRet(c.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+        _ = try cRet(c.listen(fd, @intCast(backlog)));
+        return fd;
+    }
+}
+
+const AF_INET: u16 = if (is_linux) linux.AF.INET else c.AF.INET;
+
+/// nonblocking accept; null when no pending connection
+pub fn accept(listener: fd_t) Error!?fd_t {
+    if (is_linux) {
+        const rc = linux.accept4(listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
+        const n = linuxRet(rc) catch |err| switch (err) {
+            error.WouldBlock, error.Interrupted => return null,
+            else => return err,
+        };
+        return @intCast(n);
+    } else {
+        const rc = c.accept(listener, null, null);
+        const n = cRet(rc) catch |err| switch (err) {
+            error.WouldBlock, error.Interrupted => return null,
+            else => return err,
+        };
+        const fd: fd_t = @intCast(n);
+        try setNonblockCloexec(fd);
+        return fd;
+    }
+}
+
+pub fn setNonblockCloexec(fd: fd_t) Error!void {
+    const F_GETFL = 3;
+    const F_SETFL = 4;
+    const F_SETFD = 2;
+    const O_NONBLOCK: usize = if (is_linux) 0o4000 else 0x0004;
+    if (is_linux) {
+        const flags = try linuxRet(linux.fcntl(fd, F_GETFL, 0));
+        _ = try linuxRet(linux.fcntl(fd, F_SETFL, flags | O_NONBLOCK));
+        _ = try linuxRet(linux.fcntl(fd, F_SETFD, 1)); // FD_CLOEXEC
+    } else {
+        const flags = try cRet(c.fcntl(fd, F_GETFL, @as(c_int, 0)));
+        _ = try cRet(c.fcntl(fd, F_SETFL, @as(c_int, @intCast(@as(usize, @intCast(flags)) | O_NONBLOCK))));
+        _ = try cRet(c.fcntl(fd, F_SETFD, @as(c_int, 1)));
+    }
+}
+
+/// sets TCP_NODELAY + larger buffers on an accepted socket (fio parity)
+pub fn tuneAccepted(fd: fd_t) void {
+    var one: c_int = 1;
+    var bufsize: c_int = 131072;
+    if (is_linux) {
+        _ = linux.setsockopt(fd, linux.IPPROTO.TCP, linux.TCP.NODELAY, @ptrCast(&one), @sizeOf(c_int));
+        _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.SNDBUF, @ptrCast(&bufsize), @sizeOf(c_int));
+        _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVBUF, @ptrCast(&bufsize), @sizeOf(c_int));
+    } else {
+        _ = c.setsockopt(fd, c.IPPROTO.TCP, c.TCP.NODELAY, @ptrCast(&one), @sizeOf(c_int));
+        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.SNDBUF, @ptrCast(&bufsize), @sizeOf(c_int));
+        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.RCVBUF, @ptrCast(&bufsize), @sizeOf(c_int));
+    }
+}
+
+pub fn shutdownWrite(fd: fd_t) void {
+    if (is_linux) {
+        _ = linux.shutdown(fd, linux.SHUT.WR);
+    } else {
+        _ = c.shutdown(fd, c.SHUT.WR);
+    }
+}
+
+/// zero-copy file->socket; returns bytes sent (may be short). On platforms
+/// without a usable sendfile the caller falls back to pread+write.
+pub fn sendFile(out_fd: fd_t, in_fd: fd_t, offset: u64, count: usize) Error!usize {
+    if (is_linux) {
+        var off: linux.off_t = @intCast(offset);
+        return try linuxRet(linux.sendfile(out_fd, in_fd, &off, count));
+    } else {
+        return error.Unexpected; // darwin: caller uses the pread+write fallback
+    }
+}
+
+/// the locally-bound port of a socket (for port-0 test listeners)
+pub fn boundPort(fd: fd_t) Error!u16 {
+    var sa: std.posix.sockaddr.in = undefined;
+    var len: u32 = @sizeOf(@TypeOf(sa));
+    if (is_linux) {
+        _ = try linuxRet(linux.getsockname(fd, @ptrCast(&sa), &len));
+    } else {
+        _ = try cRet(c.getsockname(fd, @ptrCast(&sa), &len));
+    }
+    return std.mem.bigToNative(u16, sa.port);
+}
+
+/// BLOCKING IPv4 connect — test helper only
+pub fn tcpConnectBlocking(addr4: u32, port: u16) Error!fd_t {
+    const sa = std.posix.sockaddr.in{
+        .family = AF_INET,
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = std.mem.nativeToBig(u32, addr4),
+        .zero = @splat(0),
+    };
+    if (is_linux) {
+        const fd: fd_t = @intCast(try linuxRet(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
+        errdefer close(fd);
+        _ = try linuxRet(linux.connect(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+        return fd;
+    } else {
+        const fd: fd_t = @intCast(try cRet(c.socket(c.AF.INET, c.SOCK.STREAM, 0)));
+        errdefer close(fd);
+        _ = try cRet(c.connect(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+        return fd;
+    }
+}
+
+/// monotonic-ish wall clock seconds (for timeouts and the Date header)
+pub fn nowSeconds() u64 {
+    if (is_linux) {
+        var ts: linux.timespec = undefined;
+        _ = linux.clock_gettime(.REALTIME, &ts);
+        return @intCast(@max(ts.sec, 0));
+    } else {
+        var ts: c.timespec = undefined;
+        _ = c.clock_gettime(c.CLOCK.REALTIME, &ts);
+        return @intCast(@max(ts.sec, 0));
     }
 }
 

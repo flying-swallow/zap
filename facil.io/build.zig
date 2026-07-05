@@ -65,7 +65,6 @@ pub fn build_facilio(
             subdir ++ "/lib/facil/fiobj/fiobj_hash.c",
             subdir ++ "/lib/facil/fiobj/fiobj_json.c",
             subdir ++ "/lib/facil/fiobj/fiobject.c",
-            subdir ++ "/lib/facil/fiobj/fiobj_mustache.c",
             subdir ++ "/lib/facil/cli/fio_cli.c",
         },
         .flags = flags.items,

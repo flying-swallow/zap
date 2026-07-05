@@ -43,6 +43,31 @@ pub const log = std.log.scoped(.zap);
 pub const http = @import("http.zig");
 pub const util = @import("util.zig");
 
+/// Pure-Zig HTTP parameter parsing (query/cookies/body) — replaces facil.io's
+/// FIOBJ-based parsers.
+pub const params = @import("params.zig");
+
+/// Pure-Zig mimetype lookup by file extension.
+pub const mime = @import("mime.zig");
+
+/// Pure-Zig FIOBJ number/float objects & numeric helpers — replaces facil.io's
+/// fiobj_numbers.c.
+pub const fio_number = @import("fio_number.zig");
+
+/// Pure-Zig HTTP/1.x parser — replaces facil.io's http1_parser.h state machine.
+pub const http1 = @import("http1.zig");
+
+/// Pure-Zig lifecycle / state callbacks (startup, fork, shutdown hooks) —
+/// port of facil.io's `fio_state_callback_*`.
+pub const lifecycle = @import("lifecycle.zig");
+
+/// In-progress native-Zig IO reactor — the port of facil.io's `fio.c` that will
+/// gradually replace the C backend. Exposed as part of the `zap` module; its
+/// POSIX fork/supervise layer lives in `cluster.zig`. See `engine.zig`.
+pub const engine = @import("engine.zig");
+
+
+
 /// Start the IO reactor
 ///
 /// Will start listeners etc.
@@ -171,12 +196,15 @@ pub const HttpListener = struct {
     /// Used internally: the listener's facilio request callback
     pub fn theOneAndOnlyRequestCallBack(r: [*c]fio.http_s) callconv(.c) void {
         if (the_one_and_only_listener) |l| {
+            var parsed = params.ParsedState.init(std.heap.c_allocator);
+            defer parsed.deinit();
             var req: Request = .{
                 .path = util.fio2str(r.*.path),
                 .query = util.fio2str(r.*.query),
                 .body = util.fio2str(r.*.body),
                 .method = util.fio2str(r.*.method),
                 .h = r,
+                ._parsed = &parsed,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };
@@ -198,12 +226,15 @@ pub const HttpListener = struct {
     /// Used internally: the listener's facilio response callback
     pub fn theOneAndOnlyResponseCallBack(r: [*c]fio.http_s) callconv(.c) void {
         if (the_one_and_only_listener) |l| {
+            var parsed = params.ParsedState.init(std.heap.c_allocator);
+            defer parsed.deinit();
             var req: Request = .{
                 .path = util.fio2str(r.*.path),
                 .query = util.fio2str(r.*.query),
                 .body = util.fio2str(r.*.body),
                 .method = util.fio2str(r.*.method),
                 .h = r,
+                ._parsed = &parsed,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };
@@ -221,12 +252,15 @@ pub const HttpListener = struct {
     /// Used internally: the listener's facilio upgrade callback
     pub fn theOneAndOnlyUpgradeCallBack(r: [*c]fio.http_s, target: [*c]u8, target_len: usize) callconv(.c) void {
         if (the_one_and_only_listener) |l| {
+            var parsed = params.ParsedState.init(std.heap.c_allocator);
+            defer parsed.deinit();
             var req: Request = .{
                 .path = util.fio2str(r.*.path),
                 .query = util.fio2str(r.*.query),
                 .body = util.fio2str(r.*.body),
                 .method = util.fio2str(r.*.method),
                 .h = r,
+                ._parsed = &parsed,
                 ._is_finished_request_global = false,
                 ._user_context = undefined,
             };

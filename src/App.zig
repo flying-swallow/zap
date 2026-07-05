@@ -341,6 +341,9 @@ pub fn Create(
             _static.opts = opts_;
             _static.there_can_be_only_one = true;
 
+            // allocator for the lifecycle / state-callback registry
+            zap.lifecycle.init(gpa_);
+
             // set unhandled_request callback if provided by Context
             if (@hasDecl(Context, "unhandledRequest")) {
                 // try if we can use it

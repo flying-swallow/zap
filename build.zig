@@ -11,7 +11,7 @@ const TestSystem = struct {
     combine_test_step: *std.Build.Step,
 
     pub fn addTest(self: TestSystem, root_src: []const u8, test_name: []const u8) void {
-        const tests_module = self.b.addModule(test_name, .{
+        const tests_module = self.b.createModule(.{
             .root_source_file = self.b.path(root_src),
             .target = self.target,
             .optimize = self.optimize,
@@ -54,14 +54,39 @@ pub fn build(b: *std.Build) !void {
         break :blk false;
     };
 
+    // Which async backend drives the reactor: the vendored facil.io C library
+    // (default, fully featured) or the in-progress native-Zig path built on zio.
+    const backend = b.option(
+        enum { facilio, native },
+        "zap-backend",
+        "Async backend: facilio (C, default) or native (zio)",
+    ) orelse .facilio;
+
+    // Expose the selected backend to zap source via `@import("build_options")`.
+    const build_options = b.addOptions();
+    build_options.addOption(@TypeOf(backend), "zap_backend", backend);
+
     const facilio = try build_facilio("facil.io", b, target, optimize, use_openssl);
+
+    const mustache_dep = b.dependency("mustache", .{ .target = target, .optimize = optimize });
 
     const zap_module = b.addModule("zap", .{
         .root_source_file = b.path("src/zap.zig"),
         .target = target,
         .optimize = optimize,
     });
+    // facil.io stays linked while the native backend is incomplete (request.zig
+    // and friends still call into it). Once native is self-contained this becomes
+    // conditional on `backend == .facilio`.
     zap_module.linkLibrary(facilio);
+    zap_module.addImport("mustache", mustache_dep.module("mustache"));
+    zap_module.addOptions("build_options", build_options);
+
+    // The native backend's event loop / std.Io provider.
+    if (backend == .native) {
+        const zio_dep = b.dependency("zio", .{ .target = target, .optimize = optimize });
+        zap_module.addImport("zio", zio_dep.module("zio"));
+    }
 
     const all_step = b.step("all", "build all examples");
 
@@ -127,7 +152,7 @@ pub fn build(b: *std.Build) !void {
         const example_run_step = b.step(ex_run_stepname, ex_run_stepdesc);
         const example_step = b.step(ex_name, ex_build_desc);
 
-        const exe_mod = b.addModule(ex_name, .{
+        const exe_mod = b.createModule(.{
             .root_source_file = b.path(ex_src),
             .target = target,
             .optimize = optimize,
@@ -180,6 +205,104 @@ pub fn build(b: *std.Build) !void {
     test_system.addTest("src/tests/test_sendfile.zig", "sendfile");
     test_system.addTest("src/tests/test_recvfile.zig", "recv");
     test_system.addTest("src/tests/test_recvfile_notype.zig", "recv_notype");
+    // pure-Zig lifecycle / state-callback registry
+    test_system.addTest("src/lifecycle.zig", "lifecycle");
+
+    // native HTTP/1 parser, differentially tested against the vendored C parser.
+    // Needs the C reference wrapper compiled in + the facil.io parser header on
+    // the include path, so it can't use the generic TestSystem.addTest helper.
+    {
+        const http1_module = b.createModule(.{
+            .root_source_file = b.path("src/http1.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const parser_test_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_http1_parser.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        parser_test_module.addImport("http1", http1_module);
+        parser_test_module.addCSourceFile(.{
+            .file = b.path("src/tests/c/http1_ref.c"),
+            .flags = &.{ "-std=c11", "-Wall" },
+        });
+        parser_test_module.addIncludePath(b.path("facil.io/lib/facil/http/parsers"));
+        parser_test_module.link_libc = true;
+
+        const parser_tests = b.addTest(.{
+            .name = "http1_parser_tests",
+            .root_module = parser_test_module,
+        });
+        const parser_step = b.step("test-http1-parser", "Run native HTTP/1 parser differential tests [REMOVE zig-cache!]");
+        const run_parser = b.addRunArtifact(parser_tests);
+        const install_parser = b.addInstallArtifact(parser_tests, .{});
+        parser_step.dependOn(&run_parser.step);
+        parser_step.dependOn(&install_parser.step);
+        test_step.dependOn(parser_step);
+    }
+
+    // zio std.Io go/no-go spike: proves zio's `io` is a drop-in for the std.Io
+    // surface zap already consumes (RwLock/Mutex/Timestamp/sleep). Standalone —
+    // does not touch the facil.io C build. Run with: `zig build test-zio-io`.
+    {
+        const zio_dep = b.dependency("zio", .{ .target = target, .optimize = optimize });
+        const spike_module = b.createModule(.{
+            .root_source_file = b.path("src/tests/test_zio_io.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        spike_module.addImport("zio", zio_dep.module("zio"));
+        const spike_tests = b.addTest(.{
+            .name = "zio_io_spike_tests",
+            .root_module = spike_module,
+        });
+        const spike_step = b.step("test-zio-io", "Run the zio std.Io go/no-go spike");
+        spike_step.dependOn(&b.addRunArtifact(spike_tests).step);
+        spike_step.dependOn(&b.addInstallArtifact(spike_tests, .{}).step);
+    }
+
+    // Engine reactor state + the backend reactor hook (backend-agnostic; no zio).
+    // Run: `zig build test-engine`.
+    {
+        const engine_module = b.createModule(.{
+            .root_source_file = b.path("src/engine.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const engine_tests = b.addTest(.{
+            .name = "engine_tests",
+            .root_module = engine_module,
+        });
+        const engine_step = b.step("test-engine", "Run engine reactor/hook tests");
+        engine_step.dependOn(&b.addRunArtifact(engine_tests).step);
+        engine_step.dependOn(&b.addInstallArtifact(engine_tests, .{}).step);
+        test_step.dependOn(engine_step);
+    }
+
+    // Native (zio) HTTP/1 server core: accept loop + http1.zig parser, with a
+    // functional loopback test over a Unix socket. Run: `zig build test-zap-native-server`.
+    {
+        const zio_dep = b.dependency("zio", .{ .target = target, .optimize = optimize });
+        const native_module = b.createModule(.{
+            .root_source_file = b.path("src/native/server.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        native_module.addImport("zio", zio_dep.module("zio"));
+        native_module.addImport("http1", b.createModule(.{
+            .root_source_file = b.path("src/http1.zig"),
+            .target = target,
+            .optimize = optimize,
+        }));
+        const native_tests = b.addTest(.{
+            .name = "native_server_tests",
+            .root_module = native_module,
+        });
+        const native_step = b.step("test-zap-native-server", "Run the native (zio) HTTP/1 server tests");
+        native_step.dependOn(&b.addRunArtifact(native_tests).step);
+        native_step.dependOn(&b.addInstallArtifact(native_tests, .{}).step);
+    }
     // TODO: for some reason, tests aren't run more than once unless
     //       dependencies have changed.
     //       So, for now, we just force the exe to be built, so in order that
@@ -187,7 +310,7 @@ pub fn build(b: *std.Build) !void {
 
     //
     // docserver
-    const docserver_mod = b.addModule("docserver", .{
+    const docserver_mod = b.createModule(.{
         .root_source_file = b.path("./tools/docserver.zig"),
         .target = target,
         .optimize = optimize,
@@ -214,7 +337,7 @@ pub fn build(b: *std.Build) !void {
     //
     // announceybot
     //
-    const announceybot_mod = b.addModule("announceybot", .{
+    const announceybot_mod = b.createModule(.{
         .root_source_file = b.path("./tools/announceybot.zig"),
         .target = target,
         .optimize = optimize,

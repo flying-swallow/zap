@@ -19,17 +19,16 @@ pub fn fio2str(o: fio.FIOBJ) ?[]const u8 {
 
 pub fn fiobj_type_as_string(o: zap.fio.FIOBJ) []const u8 {
     const value_type = switch (zap.fio.fiobj_type(o)) {
-        zap.fio.FIOBJ_T_NULL => "null",
-        zap.fio.FIOBJ_T_TRUE => "true",
-        zap.fio.FIOBJ_T_FALSE => "false",
-        zap.fio.FIOBJ_T_NUMBER => "number",
-        zap.fio.FIOBJ_T_FLOAT => "float",
-        zap.fio.FIOBJ_T_STRING => "string",
-        zap.fio.FIOBJ_T_ARRAY => "array",
-        zap.fio.FIOBJ_T_HASH => "hash",
-        zap.fio.FIOBJ_T_DATA => "data",
-        zap.fio.FIOBJ_T_UNKNOWN => "unknown",
-        else => "unreachable",
+        .@"null" => "null",
+        .@"true" => "true",
+        .@"false" => "false",
+        .number => "number",
+        .float => "float",
+        .string => "string",
+        .array => "array",
+        .hash => "hash",
+        .data => "data",
+        .unknown => "unknown",
     };
     return value_type;
 }
@@ -41,13 +40,13 @@ pub fn fio2strAlloc(a: std.mem.Allocator, o: fio.FIOBJ) ![]const u8 {
     if (o == 0) return try a.dupe(u8, "null");
     if (o == fio.FIOBJ_INVALID) return try a.dupe(u8, "invalid");
     return switch (fio.fiobj_type(o)) {
-        fio.FIOBJ_T_TRUE => try a.dupe(u8, "true"),
-        fio.FIOBJ_T_FALSE => try a.dupe(u8, "false"),
+        .@"true" => try a.dupe(u8, "true"),
+        .@"false" => try a.dupe(u8, "false"),
         // according to fio2str above, the orelse should never happen
-        fio.FIOBJ_T_NUMBER => try a.dupe(u8, fio2str(o) orelse "null"),
-        fio.FIOBJ_T_FLOAT => try a.dupe(u8, fio2str(o) orelse "null"),
+        .number => try a.dupe(u8, fio2str(o) orelse "null"),
+        .float => try a.dupe(u8, fio2str(o) orelse "null"),
         // if the string comes out of the request, it is safe to not make a copy
-        fio.FIOBJ_T_STRING => try a.dupe(u8, fio2str(o) orelse ""),
+        .string => try a.dupe(u8, fio2str(o) orelse ""),
         else => try a.dupe(u8, "unknown_type"),
     };
 }

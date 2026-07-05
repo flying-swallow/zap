@@ -39,5 +39,7 @@ jobs:
         run: zig build test-recv
       - name: Run recvfile (no type) tests
         run: zig build test-recv_notype
+      - name: Run lifecycle tests
+        run: zig build test-lifecycle
       - name: Report end of tests
         run: echo "tests finished"

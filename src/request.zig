@@ -6,6 +6,8 @@ const fio = @import("fio.zig");
 
 const util = @import("util.zig");
 const zap = @import("zap.zig");
+const params = @import("params.zig");
+const mime = @import("mime.zig");
 
 const ContentType = zap.ContentType;
 
@@ -19,249 +21,16 @@ pub const HttpError = error{
     SendFile,
 };
 
-/// Key value pair of strings from HTTP parameters
-pub const HttpParamStrKV = struct {
-    key: []const u8,
-    value: []const u8,
-};
-
-/// List of key value pairs of Http param strings.
-pub const HttpParamStrKVList = struct {
-    items: []HttpParamStrKV,
-    allocator: Allocator,
-
-    pub fn deinit(self: *HttpParamStrKVList) void {
-        for (self.items) |item| {
-            self.allocator.free(item.key);
-            self.allocator.free(item.value);
-        }
-        self.allocator.free(self.items);
-    }
-};
-
-/// List of key value pairs of Http params (might be of different types).
-pub const HttpParamKVList = struct {
-    items: []HttpParamKV,
-    allocator: Allocator,
-    pub fn deinit(self: *HttpParamKVList) void {
-        for (self.items) |*item| {
-            self.allocator.free(item.key);
-            if (item.value) |*v| {
-                v.free(self.allocator);
-            }
-        }
-        self.allocator.free(self.items);
-    }
-};
-
-/// Enum for HttpParam tagged union
-pub const HttpParamValueType = enum {
-    // Null,
-    Bool,
-    Int,
-    Float,
-    String,
-    Unsupported,
-    Hash_Binfile,
-    Array_Binfile,
-};
-
-/// Tagged union holding a typed Http param
-pub const HttpParam = union(HttpParamValueType) {
-    Bool: bool,
-    Int: isize,
-    Float: f64,
-    /// we don't do writable strings here
-    String: []const u8,
-    /// value will always be null
-    Unsupported: ?void,
-    /// we assume hashes are because of file transmissions
-    Hash_Binfile: HttpParamBinaryFile,
-    /// value will always be null
-    Array_Binfile: std.ArrayList(HttpParamBinaryFile),
-
-    pub fn free(self: *HttpParam, alloc: Allocator) void {
-        switch (self.*) {
-            .String => |s| alloc.free(s),
-            .Array_Binfile => |*a| {
-                a.deinit(alloc);
-            },
-            else => {
-                // nothing to free
-            },
-        }
-    }
-};
-
-/// Key value pair of one typed Http param
-pub const HttpParamKV = struct {
-    key: []const u8,
-    value: ?HttpParam,
-};
-
-/// Struct representing an uploaded file.
-pub const HttpParamBinaryFile = struct {
-    ///  file contents
-    data: ?[]const u8 = null,
-    /// mimetype
-    mimetype: ?[]const u8 = null,
-    /// filename
-    filename: ?[]const u8 = null,
-
-    /// format function for printing file upload data
-    pub fn format(value: HttpParamBinaryFile, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        const d = value.data orelse "\\0";
-        const m = value.mimetype orelse "null";
-        const f = value.filename orelse "null";
-        return writer.print("<{s} ({s}): {any}>", .{ f, m, d });
-    }
-};
-
-fn parseBinfilesFrom(a: Allocator, o: fio.FIOBJ) !HttpParam {
-    const key_name = fio.fiobj_str_new("name", 4);
-    const key_data = fio.fiobj_str_new("data", 4);
-    const key_type = fio.fiobj_str_new("type", 4);
-    defer {
-        fio.fiobj_free_wrapped(key_name);
-        fio.fiobj_free_wrapped(key_data);
-        fio.fiobj_free_wrapped(key_type);
-    } // files: they should have "data" and "filename" keys
-    if (fio.fiobj_hash_haskey(o, key_data) == 1 and fio.fiobj_hash_haskey(o, key_name) == 1) {
-        const filename = fio.fiobj_obj2cstr(fio.fiobj_hash_get(o, key_name));
-        const data = fio.fiobj_hash_get(o, key_data);
-
-        var mimetype: []const u8 = undefined;
-        if (fio.fiobj_hash_haskey(o, key_type) == 1) {
-            const mt_fiobj = fio.fiobj_hash_get(o, key_type);
-            // for some reason, mimetype can be an array
-            if (fio.fiobj_type_is(mt_fiobj, fio.FIOBJ_T_STRING) == 1) {
-                const mt = fio.fiobj_obj2cstr(mt_fiobj);
-                mimetype = mt.data[0..mt.len];
-            } else {
-                mimetype = &"application/octet-stream".*;
-            }
-        } else {
-            mimetype = &"application/octet-stream".*;
-        }
-
-        var data_slice: ?[]const u8 = null;
-
-        switch (fio.fiobj_type(data)) {
-            fio.FIOBJ_T_DATA => {
-                if (fio.is_invalid(data) == 1) {
-                    data_slice = "(zap: invalid data)";
-                    zap.log.warn("HTTP param binary file is not a data object", .{});
-                } else {
-                    // the data
-                    const data_len = fio.fiobj_data_len(data);
-                    var data_buf = fio.fiobj_data_read(data, data_len);
-
-                    if (data_len < 0) {
-                        zap.log.warn("HTTP param binary file size negative: {d}", .{data_len});
-                        zap.log.warn("FIOBJ_TYPE of data is: {d}", .{fio.fiobj_type(data)});
-                    } else {
-                        if (data_buf.len != data_len) {
-                            zap.log.warn("HTTP param binary file size mismatch: should {d}, is: {d}", .{ data_len, data_buf.len });
-                        }
-
-                        if (data_buf.len > 0) {
-                            data_slice = data_buf.data[0..data_buf.len];
-                        } else {
-                            zap.log.warn("HTTP param binary file buffer size negative: {d}", .{data_buf.len});
-                            data_slice = "(zap: invalid data: negative BUFFER size)";
-                        }
-                    }
-                }
-            },
-            fio.FIOBJ_T_STRING => {
-                const fiostr = fio.fiobj_obj2cstr(data);
-                if (fiostr.len == 0) {
-                    data_slice = "(zap: empty string data)";
-                    zap.log.warn("WARNING: HTTP param binary file has empty string object\n", .{});
-                } else {
-                    data_slice = fiostr.data[0..fiostr.len];
-                }
-            },
-            fio.FIOBJ_T_ARRAY => {
-                // OK, data is an array
-                const len = fio.fiobj_ary_count(data);
-                const fn_ary = fio.fiobj_hash_get(o, key_name);
-                const mt_ary = fio.fiobj_hash_get(o, key_type);
-
-                if (fio.fiobj_ary_count(fn_ary) == len and fio.fiobj_ary_count(mt_ary) == len) {
-                    var i: isize = 0;
-                    var ret = std.ArrayList(HttpParamBinaryFile).empty;
-                    while (i < len) : (i += 1) {
-                        const file_data_obj = fio.fiobj_ary_entry(data, i);
-                        const file_name_obj = fio.fiobj_ary_entry(fn_ary, i);
-                        const file_mimetype_obj = fio.fiobj_ary_entry(mt_ary, i);
-                        var has_error: bool = false;
-                        if (fio.is_invalid(file_data_obj) == 1) {
-                            zap.log.debug("file data invalid in array", .{});
-                            has_error = true;
-                        }
-                        if (fio.is_invalid(file_name_obj) == 1) {
-                            zap.log.debug("file name invalid in array", .{});
-                            has_error = true;
-                        }
-                        if (fio.is_invalid(file_mimetype_obj) == 1) {
-                            zap.log.debug("file mimetype invalid in array", .{});
-                            has_error = true;
-                        }
-                        if (has_error) {
-                            return error.Invalid;
-                        }
-
-                        const file_data = fio.fiobj_obj2cstr(file_data_obj);
-                        const file_name = fio.fiobj_obj2cstr(file_name_obj);
-                        const file_mimetype = fio.fiobj_obj2cstr(file_mimetype_obj);
-                        try ret.append(a, .{
-                            .data = file_data.data[0..file_data.len],
-                            .mimetype = file_mimetype.data[0..file_mimetype.len],
-                            .filename = file_name.data[0..file_name.len],
-                        });
-                    }
-                    return .{ .Array_Binfile = ret };
-                } else {
-                    return error.ArrayLenMismatch;
-                }
-            },
-            else => {
-                // don't know what to do
-                return error.Unsupported;
-            },
-        }
-
-        return .{ .Hash_Binfile = .{
-            .filename = filename.data[0..filename.len],
-            .mimetype = mimetype,
-            .data = data_slice,
-        } };
-    } else {
-        return .{ .Hash_Binfile = .{} };
-    }
-}
-
-/// Parse FIO object into a typed Http param. Supports file uploads.
-/// Allocator is only used for file uploads.
-pub fn fiobj2HttpParam(a: Allocator, o: fio.FIOBJ) !?HttpParam {
-    return switch (fio.fiobj_type(o)) {
-        fio.FIOBJ_T_NULL => null,
-        fio.FIOBJ_T_TRUE => .{ .Bool = true },
-        fio.FIOBJ_T_FALSE => .{ .Bool = false },
-        fio.FIOBJ_T_NUMBER => .{ .Int = fio.fiobj_obj2num(o) },
-        fio.FIOBJ_T_FLOAT => .{ .Float = fio.fiobj_obj2float(o) },
-        fio.FIOBJ_T_STRING => .{ .String = try util.fio2strAlloc(a, o) },
-        fio.FIOBJ_T_ARRAY => {
-            return .{ .Unsupported = null };
-        },
-        fio.FIOBJ_T_HASH => {
-            const file = try parseBinfilesFrom(a, o);
-            return file;
-        },
-        else => .{ .Unsupported = null },
-    };
-}
+// The typed HTTP parameter model lives in params.zig (pure-Zig parsing,
+// no facil.io FIOBJ). Re-exported here so `zap.Request.HttpParam*` keeps
+// working for existing callers.
+pub const HttpParamStrKV = params.HttpParamStrKV;
+pub const HttpParamStrKVList = params.HttpParamStrKVList;
+pub const HttpParamKVList = params.HttpParamKVList;
+pub const HttpParamValueType = params.HttpParamValueType;
+pub const HttpParam = params.HttpParam;
+pub const HttpParamKV = params.HttpParamKV;
+pub const HttpParamBinaryFile = params.HttpParamBinaryFile;
 
 pub const CookieSameSite = enum(u8) { Default, Lax, Strict, None };
 
@@ -284,6 +53,10 @@ query: ?[]const u8,
 body: ?[]const u8,
 method: ?[]const u8,
 h: [*c]fio.http_s,
+
+/// Per-request pure-Zig parameter/cookie storage. Set up by the listener
+/// callback; replaces facil.io's `h->params`/`h->cookies`.
+_parsed: *params.ParsedState,
 
 /// NEVER touch this field!!!!
 /// if you absolutely MUST, then you may provide context here
@@ -413,14 +186,11 @@ pub fn redirectTo(self: *const Request, path: []const u8, code: ?http.StatusCode
 
 /// Tries to determine the content type by file extension of request path, and sets it.
 pub fn setContentTypeFromPath(self: *const Request) !void {
-    const t = fio.http_mimetype_find2(self.h.*.path);
-    if (fio.is_invalid(t) == 1) return error.HttpSetContentType;
-    const ret = fio.fiobj_hash_set(
-        self.h.*.private_data.out_headers,
-        fio.HTTP_HEADER_CONTENT_TYPE,
-        t,
-    );
-    if (ret == -1) return error.HttpSetContentType;
+    const p = self.path orelse return error.HttpSetContentType;
+    const ext = std.fs.path.extension(p);
+    if (ext.len <= 1) return error.HttpSetContentType;
+    const mime_str = mime.find(ext[1..]) orelse return error.HttpSetContentType;
+    try self.setHeader("content-type", mime_str);
 }
 
 /// Tries to determine the content type by filename extension, and sets it.
@@ -430,11 +200,7 @@ pub fn setContentTypeFromFilename(self: *const Request, filename: []const u8) !v
     const ext = std.fs.path.extension(filename);
 
     if (ext.len > 1) {
-        const e = ext[1..];
-        const obj = fio.http_mimetype_find(@constCast(e.ptr), e.len);
-
-        // fio2str is OK since setHeader takes a copy
-        if (util.fio2str(obj)) |mime_str| {
+        if (mime.find(ext[1..])) |mime_str| {
             try self.setHeader("content-type", mime_str);
         }
     } else {
@@ -587,7 +353,9 @@ pub fn sendFile(self: *const Request, file_path: []const u8) !void {
 /// - application/json
 /// - multipart/form-data
 pub fn parseBody(self: *const Request) HttpError!void {
-    if (fio.http_parse_body(self.h) == -1) return error.HttpParseBody;
+    const content_type = self.getHeaderCommon(.content_type);
+    self._parsed.parseBodyBytes(self.body orelse "", content_type) catch
+        return error.HttpParseBody;
 }
 
 /// Parses the query part of an HTTP request
@@ -596,12 +364,14 @@ pub fn parseBody(self: *const Request) HttpError!void {
 ///
 /// Result is accessible via parametersToOwnedSlice(), parametersToOwnedStrSlice()
 pub fn parseQuery(self: *const Request) void {
-    fio.http_parse_query(self.h);
+    self._parsed.parseQueryStr(self.query orelse "");
 }
 
 /// Parse received cookie headers
 pub fn parseCookies(self: *const Request, url_encoded: bool) void {
-    fio.http_parse_cookies(self.h, if (url_encoded) 1 else 0);
+    if (self.getHeaderCommon(.cookie)) |cookie_header| {
+        self._parsed.parseCookieHeader(cookie_header, url_encoded);
+    }
 }
 
 pub const AcceptItem = struct {
@@ -703,62 +473,22 @@ pub fn setCookie(self: *const Request, args: CookieArgs) HttpError!void {
 
 /// Returns named cookie. Works like getParamStr().
 pub fn getCookieStr(self: *const Request, a: Allocator, name: []const u8) !?[]const u8 {
-    if (self.h.*.cookies == 0) return null;
-    const key = fio.fiobj_str_new(name.ptr, name.len);
-    defer fio.fiobj_free_wrapped(key);
-    const value = fio.fiobj_hash_get(self.h.*.cookies, key);
-    if (value == fio.FIOBJ_INVALID) {
-        return null;
-    }
-    // we are not entirely sure if cookies fiobjs are always strings
-    // hence. fio2strAlloc
-    return try util.fio2strAlloc(a, value);
+    return self._parsed.getCookieStr(a, name);
 }
 
 /// Returns the number of cookies after parsing.
 ///
 /// Parse with parseCookies()
 pub fn getCookiesCount(self: *const Request) isize {
-    if (self.h.*.cookies == 0) return 0;
-    return fio.fiobj_obj2num(self.h.*.cookies);
+    return self._parsed.cookieCount();
 }
 
 /// Returns the number of parameters after parsing.
 ///
 /// Parse with parseBody() and / or parseQuery()
 pub fn getParamCount(self: *const Request) isize {
-    if (self.h.*.params == 0) return 0;
-    return fio.fiobj_obj2num(self.h.*.params);
+    return self._parsed.paramCount();
 }
-
-const CallbackContext_KV = struct {
-    allocator: Allocator,
-    params: *std.ArrayList(HttpParamKV),
-    last_error: ?anyerror = null,
-
-    pub fn callback(fiobj_value: fio.FIOBJ, context_: ?*anyopaque) callconv(.c) c_int {
-        const ctx: *CallbackContext_KV = @as(*CallbackContext_KV, @ptrCast(@alignCast(context_)));
-        // this is thread-safe, guaranteed by fio
-        const fiobj_key: fio.FIOBJ = fio.fiobj_hash_key_in_loop();
-        ctx.params.append(ctx.allocator, .{
-            .key = util.fio2strAlloc(ctx.allocator, fiobj_key) catch |err| {
-                ctx.last_error = err;
-                return -1;
-            },
-            .value = fiobj2HttpParam(ctx.allocator, fiobj_value) catch |err| {
-                ctx.last_error = err;
-                return -1;
-            },
-        }) catch |err| {
-            // what to do?
-            // signal the caller that an error occured by returning -1
-            // also, set the error
-            ctx.last_error = err;
-            return -1;
-        };
-        return 0;
-    }
-};
 
 const CallbackContext_StrKV = struct {
     allocator: Allocator,
@@ -791,27 +521,12 @@ const CallbackContext_StrKV = struct {
 
 /// Same as parametersToOwnedStrList() but for cookies
 pub fn cookiesToOwnedStrList(self: *const Request, a: Allocator) anyerror!HttpParamStrKVList {
-    var params = try std.ArrayList(HttpParamStrKV).initCapacity(a, @as(usize, @intCast(self.getCookiesCount())));
-    var context: CallbackContext_StrKV = .{
-        .params = &params,
-        .allocator = a,
-    };
-    const howmany = fio.fiobj_each1(self.h.*.cookies, 0, CallbackContext_StrKV.callback, &context);
-    if (howmany != self.getCookiesCount()) {
-        return error.HttpIterParams;
-    }
-    return .{ .items = try params.toOwnedSlice(a), .allocator = a };
+    return self._parsed.cookiesToStrList(a);
 }
 
 /// Same as parametersToOwnedList() but for cookies
 pub fn cookiesToOwnedList(self: *const Request, a: Allocator) !HttpParamKVList {
-    var params = try std.ArrayList(HttpParamKV).initCapacity(a, @as(usize, @intCast(self.getCookiesCount())));
-    var context: CallbackContext_KV = .{ .params = &params, .allocator = a };
-    const howmany = fio.fiobj_each1(self.h.*.cookies, 0, CallbackContext_KV.callback, &context);
-    if (howmany != self.getCookiesCount()) {
-        return error.HttpIterParams;
-    }
-    return .{ .items = try params.toOwnedSlice(a), .allocator = a };
+    return self._parsed.cookiesToList(a);
 }
 
 /// Returns the query / body parameters as key/value pairs, as strings.
@@ -828,18 +543,7 @@ pub fn cookiesToOwnedList(self: *const Request, a: Allocator) !HttpParamKVList {
 /// Requires parseBody() and/or parseQuery() have been called.
 /// Returned list needs to be deinited.
 pub fn parametersToOwnedStrList(self: *const Request, a: Allocator) anyerror!HttpParamStrKVList {
-    var params = try std.ArrayList(HttpParamStrKV).initCapacity(a, @as(usize, @intCast(self.getParamCount())));
-
-    var context: CallbackContext_StrKV = .{
-        .params = &params,
-        .allocator = a,
-    };
-
-    const howmany = fio.fiobj_each1(self.h.*.params, 0, CallbackContext_StrKV.callback, &context);
-    if (howmany != self.getParamCount()) {
-        return error.HttpIterParams;
-    }
-    return .{ .items = try params.toOwnedSlice(a), .allocator = a };
+    return self._parsed.paramsToStrList(a);
 }
 
 /// Returns the query / body parameters as key/value pairs
@@ -856,15 +560,7 @@ pub fn parametersToOwnedStrList(self: *const Request, a: Allocator) anyerror!Htt
 /// Requires parseBody() and/or parseQuery() have been called.
 /// Returned slice needs to be freed.
 pub fn parametersToOwnedList(self: *const Request, a: Allocator) !HttpParamKVList {
-    var params = try std.ArrayList(HttpParamKV).initCapacity(a, @as(usize, @intCast(self.getParamCount())));
-
-    var context: CallbackContext_KV = .{ .params = &params, .allocator = a };
-
-    const howmany = fio.fiobj_each1(self.h.*.params, 0, CallbackContext_KV.callback, &context);
-    if (howmany != self.getParamCount()) {
-        return error.HttpIterParams;
-    }
-    return .{ .items = try params.toOwnedSlice(a), .allocator = a };
+    return self._parsed.paramsToList(a);
 }
 
 /// get named parameter (parsed) as string
@@ -881,14 +577,7 @@ pub fn parametersToOwnedList(self: *const Request, a: Allocator) !HttpParamKVLis
 /// Requires parseBody() and/or parseQuery() have been called.
 /// The returned string needs to be deallocated.
 pub fn getParamStr(self: *const Request, a: Allocator, name: []const u8) !?[]const u8 {
-    if (self.h.*.params == 0) return null;
-    const key = fio.fiobj_str_new(name.ptr, name.len);
-    defer fio.fiobj_free_wrapped(key);
-    const value = fio.fiobj_hash_get(self.h.*.params, key);
-    if (value == fio.FIOBJ_INVALID) {
-        return null;
-    }
-    return try util.fio2strAlloc(a, value);
+    return self._parsed.getParamStr(a, name);
 }
 
 /// similar to getParamStr, except it will return the part of the querystring

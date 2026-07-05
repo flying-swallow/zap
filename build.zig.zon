@@ -1,6 +1,16 @@
 .{
     .name = .zap,
     .version = "0.10.6",
+    .dependencies = .{
+        .mustache = .{
+            .url = "git+https://github.com/flying-swallow/mustache.git#e08402de86e82f605b3ab1e921255de614e200bc",
+            .hash = "mustache-0.0.0-64VUhFTuAQC_aIfkJtqYixysxOKHgn8Jqd4hRgB107Qh",
+        },
+        .zio = .{
+            .url = "git+https://github.com/lalinsky/zio.git#c6c6b4551081a862eb7e38dca9e9ced72716a4b7",
+            .hash = "zio-0.15.0-xHbVVG59IAA7SzC2W7J1CtfoWIpaswd8XnVj5BcYFvRF",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
